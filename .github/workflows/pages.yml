@@ -20,7 +20,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
       - name: Prepare web files
-        run: unzip -q pages-package.zip -d _site
+        run: |
+          mkdir _site
+          unzip -q pages-package.zip -d _site
+          cp -R game-package _site/game-package
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
