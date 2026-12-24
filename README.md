@@ -1,15 +1,11 @@
 # WLF Mobile Web
 
-Versão web para celular. Este repositório contém apenas o motor web, o carregador e a interface. Os dados, mapas, texturas e sons do jogo não são publicados aqui.
+O site publica o motor web e o pacote de dados do jogo. Os arquivos do jogo ficam disponíveis publicamente neste repositório para permitir a instalação automática no navegador.
 
-## Jogar no celular
+## No iPhone
 
-1. Abra o site pelo iPhone em orientação horizontal.
-2. Na primeira visita, selecione o ZIP completo do projeto WLF no app Arquivos.
-3. Aguarde a importação. Os dados são gravados no armazenamento privado do navegador (OPFS) e usados nas visitas seguintes.
+Abra o site em orientação horizontal. Na primeira visita, ele baixa o pacote em partes e o instala no OPFS do Safari. Essa instalação baixa aproximadamente 673 MB e ocupa cerca de 1,1 GB no aparelho. Nas visitas seguintes, o site verifica a versão e reutiliza a cópia local.
 
-O ZIP precisa incluir `packs.json` e as pastas/arquivos do projeto. Arquivos ZIP com senha ou formato Zip64 não são aceitos.
+## Atualizações
 
-## Publicação
-
-Commits em `main` executam o workflow de GitHub Actions e publicam o conteúdo no GitHub Pages. Para manter os dados privados, não adicione o ZIP do jogo ou as pastas de mídia a este repositório.
+Commits em `main` executam o GitHub Actions e publicam o site. Para uma nova versão dos dados, atualize `game-package/manifest.json` e suas partes junto da compilação em `pages-package.zip`.
