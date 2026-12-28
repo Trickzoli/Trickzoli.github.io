@@ -1,5 +1,20 @@
 #!/usr/bin/env python3
-"""WLF v12 = v11 (memoria iOS) + camadas de engine do motor rapido.
+"""WLF v13 = v12 + desempenho/estabilidade (PERF_PATCHES_*).
+
+v13 acrescenta, depois das camadas de engine, quatro camadas
+revertiveis separadamente: (L1) modo leve 3D — so imagem por
+padrao em paisagem touch baixa, botao Abrir 3D na tela do
+estadio, sem pre-carga 3D no boot; (L2) caches/memoria —
+indice de faces sob demanda, v_ 40->16, audio com teto por
+bytes, caches no evict, evict ao sair do perfil; (L3) liberar
+world.players duplicado apos abrir a carreira (reload antes
+de nova carreira/aplicar/alternar mod); (L4) recorder a 15Hz
+e fatia do scheduler 7->4ms no mobile. Mod carrega sempre;
+resultado de partida e formato de save inalterados.
+Detalhes/provas: wlf-calibracao/desempenho/v13/RELATORIO-V13.md.
+O restante deste docstring descreve a v12/v11, mantidas intactas.
+
+WLF v12 = v11 (memoria iOS) + camadas de engine do motor rapido.
 
 v12 acrescenta ao MAIN_PATCHES, depois dos patches mobile v11, o
 ENGINE_PATCHES: (1) recalibracao v2, (2) equilibrio tatico,
@@ -151,6 +166,251 @@ ENGINE_PATCHES = (ENGINE_PATCHES_RECALIBRACAO + ENGINE_PATCHES_TATICA
 
 MAIN_PATCHES = MAIN_PATCHES + ENGINE_PATCHES
 
+
+# === v13: camadas de desempenho/estabilidade ===
+# === v13: camadas de desempenho/estabilidade (PERF_PATCHES_*) ===
+# Cada camada e uma lista separada e pode ser revertida retirando-a da
+# soma PERF_PATCHES (main) ou PERF_PATCHES_ENTRADA (entrada). Ordem:
+# L1 modo leve 3D, L2 caches/memoria, L3 liberar world duplicado,
+# L4 partida CPU. Nenhuma camada toca formato de save/serializacao,
+# RNG da simulacao ou apresentacao do motor. Mod (fotos/escudos/
+# uniformes) carrega normalmente; so sob demanda/cache com teto.
+# Detalhes, ancoras e medicoes: RELATORIO-V13.md nesta pasta.
+
+# L1 — modo leve 3D: chave wlf.lite3d ("1"/"0"; ausencia = padrao).
+# Padrao ligado (so imagem) em paisagem touch de baixa altura
+# (pointer coarse + max-height 560px, mesmo criterio do CSS mobile);
+# desktop/iPad = desligado. Botao na tela do estadio alterna e grava.
+PERF_PATCHES_3D_LEVE = [
+    # helper global (leitura/gravacao da chave)
+    (["/*v11 sem gate de workers: nativos, serializacao e a pre-carga no boot*/\n"],
+     "/*v11 sem gate de workers: nativos, serializacao e a pre-carga no boot*/\n"
+     "globalThis.__wlfLite3D=()=>{try{const v=localStorage.getItem(\"wlf.lite3d\");"
+     "if(v===\"1\")return!0;if(v===\"0\")return!1}catch{}"
+     "try{return!!globalThis.matchMedia?.(\"(pointer: coarse) and (max-height: 560px)\").matches}"
+     "catch{return!1}};"
+     "globalThis.__wlfSetLite3D=v=>{try{localStorage.setItem(\"wlf.lite3d\",v?\"1\":\"0\")}catch{}};\n", 1),
+    # estado lite13 no StadiumPreview (aWe); compacto nunca e lite
+    (["[te,ge]=J.useState(!1),[me,he]=J.useState(!1)"],
+     "[te,ge]=J.useState(!1),[lite13,setLite13]=J.useState(()=>!s&&!!globalThis.__wlfLite3D?.()),"
+     "[me,he]=J.useState(!1)", 1),
+    # caminho so-imagem (compacto) tambem serve o modo leve: snapshot
+    # do cache RAM/IDB ou gerado uma vez pelo pool compacto 560x315
+    (["J.useEffect(()=>{if(!s||!F)return;let na=!1,Ze=0,Wa=null;"],
+     "J.useEffect(()=>{if(!(s||lite13)||!F)return;let na=!1,Ze=0,Wa=null;", 1),
+    (["},[s,F,Q,le,i,I,e.id,ee]),"],
+     "},[s,lite13,F,Q,le,i,I,e.id,ee]),", 1),
+    # gate que ligaria o Stage (te) nao roda em modo leve
+    (["J.useEffect(()=>{if(s||!F||te)return;let na=!1;const Ze=e.id"],
+     "J.useEffect(()=>{if(s||lite13||!F||te)return;let na=!1;const Ze=e.id", 1),
+    (["},[F,Q,te,s,d,_e,r,e.id,ee]);const mt="],
+     "},[F,Q,te,s,lite13,d,_e,r,e.id,ee]);const mt=", 1),
+    # retry em modo leve repete o snapshot, nao monta o Stage
+    (["onClick:()=>{Ge(null),ge(!0),T(na=>na+1)}"],
+     "onClick:()=>{Ge(null),lite13?ve(!0):ge(!0),T(na=>na+1)}", 1),
+    # botao visivel na tela do estadio: Abrir 3D / voltar ao leve.
+    # Ligar o leve desliga te -> cleanup dos efeitos dispoe o Stage.
+    (["!s&&m.jsx(\"div\",{className:\"wlf-stadprev__controls\",children:m.jsx(Pl,{label:w(\"stadiumView.camera\")"],
+     "!s&&m.jsx(\"div\",{className:\"wlf-stadprev__controls\",children:m.jsx(\"button\","
+     "{type:\"button\",className:\"wlf-stadprev__litebtn\","
+     "style:{minHeight:44,padding:\"8px 14px\",borderRadius:10,cursor:\"pointer\"},"
+     "onClick:()=>{const nv=!lite13;globalThis.__wlfSetLite3D?.(nv);setLite13(nv);"
+     "if(nv){he(!1);ge(!1)}else{Ge(null);ve(!0);ge(!0)}},"
+     "children:lite13?\"Abrir 3D\":\"Modo leve (só imagem)\"})}),"
+     "!s&&m.jsx(\"div\",{className:\"wlf-stadprev__controls\",children:m.jsx(Pl,{label:w(\"stadiumView.camera\")", 1),
+    # snapshot offscreen em tela cheia (far) nao constroi Stage no leve
+    (["function far(e,a){const t=RMa(e,a);"],
+     "function far(e,a){if(globalThis.__wlfLite3D?.())return Promise.resolve(null);"
+     "const t=RMa(e,a);", 1),
+    # endurecimento: pool compacto zera o canvas ao dispor
+    (["function NJ(){eWe(),R5&&(R5.dispose(),R5=null),Kse=null}"],
+     "function NJ(){eWe(),R5&&(R5.dispose(),R5=null),"
+     "Kse&&(Kse.width=0,Kse.height=0),Kse=null}", 1),
+    # endurecimento: erro no build nao segura contexto/GPU na tela
+    (["he(!0),ve(!1),Le(!1),_show&&__wlfProg(4,\"Pronto\"),pa(Ke?2:3,!0,300)}"
+      "catch($a){Ze||(ve(!1),Le(!1),Ge(String($a?.message??$a)))}"
+      "finally{bt(),_show&&setTimeout(()=>__wlfProg(0),700)}};"
+      "return Wa=requestAnimationFrame"],
+     "he(!0),ve(!1),Le(!1),_show&&__wlfProg(4,\"Pronto\"),pa(Ke?2:3,!0,300)}"
+     "catch($a){try{g.current?.dispose()}catch{}g.current=null;"
+     "Ze||(ve(!1),Le(!1),Ge(String($a?.message??$a)))}"
+     "finally{bt(),_show&&setTimeout(()=>__wlfProg(0),700)}};"
+     "return Wa=requestAnimationFrame", 1),
+]
+
+# L1 (entrada) — pre-carga 3D do boot pulada em modo leve. No entrada
+# o padrao sem chave e telefone (coarse + menor lado <=560): quem abre
+# em pe e gira para paisagem ja esta no padrao leve do preview.
+PERF_PATCHES_3D_LEVE_ENTRADA = [
+    (["async function wlfPreload3D(aviso) {"],
+     "function wlfLite3D() {\n"
+     "  try {\n"
+     "    const v = localStorage.getItem('wlf.lite3d');\n"
+     "    if (v === '1') return true;\n"
+     "    if (v === '0') return false;\n"
+     "  } catch { /* sem localStorage: cai no padrao */ }\n"
+     "  try {\n"
+     "    const coarse = matchMedia('(pointer: coarse)').matches;\n"
+     "    return Boolean(coarse && Math.min(innerWidth, innerHeight) <= 560);\n"
+     "  } catch { return false; }\n"
+     "}\n\n"
+     "async function wlfPreload3D(aviso) {", 1),
+    (["if (!wlfPreloadGate(window)) { aviso.remove(); return { state: 'gate-off' }; }"],
+     "if (!wlfPreloadGate(window)) { aviso.remove(); return { state: 'gate-off' }; }\n"
+     "    if (wlfLite3D()) { aviso.remove(); return { state: 'lite3d' }; }", 1),
+]
+
+# L2 — caches/memoria
+PERF_PATCHES_MEMORIA = [
+    # (a) indice de faces zG so sob demanda: foto do mod resolve antes
+    (["function PUn(e){J.useSyncExternalStore(pSe,$v,$v);const[,a]=J.useState(0);"
+      "J.useEffect(()=>{zG||sGe().then(()=>a(n=>n+1))},[]);const t=yh(\"faces\",e);"
+      "if(t)return t;const o=zG?.get(e);return o?`/faces/${o}`:void 0}"],
+     "function PUn(e){J.useSyncExternalStore(pSe,$v,$v);const[,a]=J.useState(0);"
+     "const t=yh(\"faces\",e);J.useEffect(()=>{zG||t||sGe().then(()=>a(n=>n+1)).catch(()=>{})},[t]);"
+     "if(t)return t;const o=zG?.get(e);return o?`/faces/${o}`:void 0}", 1),
+    (["function BUn(){J.useSyncExternalStore(pSe,$v,$v);const[,e]=J.useState(0);"
+      "return J.useEffect(()=>{zG||sGe().then(()=>e(a=>a+1))},[]),"
+      "a=>{const t=zG?.get(a);return yh(\"faces\",a)??(t?`/faces/${t}`:void 0)}}"],
+     "function BUn(){J.useSyncExternalStore(pSe,$v,$v);const[,e]=J.useState(0);"
+     "return a=>{const m=yh(\"faces\",a);if(m)return m;const t=zG?.get(a);"
+     "if(!t&&!zG)sGe().then(()=>e(n=>n+1)).catch(()=>{});"
+     "return t?`/faces/${t}`:void 0}}", 1),
+    # (b) cache de imagens de canvas v_ 40 -> 16 no mobile (no ponto
+    # de uso cLn, p/ nao partir o new da v11 "lLn=bT()?40:160,..." e
+    # manter a idempotencia da lista inteira)
+    (["function cLn(){for(;v_.size>lLn;)"],
+     "function cLn(){for(;v_.size>(bT()?16:lLn);)", 1),
+    # (c) teto de audio decodificado por bytes (~24MiB) alem da contagem
+    ([".then(n=>{if(n){this.decoded.set(a,n);const cap=bT()?16:256;"
+      "while(this.decoded.size>cap){const k=this.decoded.keys().next().value;"
+      "if(k===a)break;this.decoded.delete(k),this.cache.delete(k)}}return n})"],
+     ".then(n=>{if(n){this.decoded.set(a,n);const cap=bT()?16:256;"
+     "while(this.decoded.size>cap){const k=this.decoded.keys().next().value;"
+     "if(k===a)break;this.decoded.delete(k),this.cache.delete(k)}"
+     "if(bT()){const bytes13=()=>{let s=0;for(const b of this.decoded.values())"
+     "s+=(b?.length||0)*(b?.numberOfChannels||1)*4;return s};"
+     "while(this.decoded.size>1&&bytes13()>25165824){"
+     "const k=this.decoded.keys().next().value;if(k===a)break;"
+     "this.decoded.delete(k),this.cache.delete(k)}}}return n})", 1),
+    # (d) tHe/KUe e shortlistMen/scoutedCache/feedDmsCache no evict
+    (["this.reputationCache=null;for(let t=0;t<Eue.length;t++)"],
+     "this.reputationCache=null;try{tHe.clear();KUe.clear()}catch{}"
+     "try{this.state&&(this.shortlistMen.delete(this.state),"
+     "this.scoutedCache.delete(this.state),"
+     "this.feedDmsCache.delete(this.state))}catch{}"
+     "for(let t=0;t<Eue.length;t++)", 1),
+    # (e) evict agendado ao sair do perfil se playerHistory carregado
+    (["ut.useEffect(()=>{const Ie=()=>{Ne(cJe()),RKo()||LKo()},we=FKo(Ie);"
+      "return Ie(),we},[])"],
+     "ut.useEffect(()=>{const Ie=()=>{Ne(cJe()),RKo()||LKo()},we=FKo(Ie);"
+     "globalThis.__wlfProf13=(globalThis.__wlfProf13||0)+1;"
+     "return Ie(),()=>{we();"
+     "globalThis.__wlfProf13=Math.max(0,(globalThis.__wlfProf13||1)-1);"
+     "try{bT()&&Jk&&setTimeout(()=>{"
+     "if(!globalThis.__wlfProf13&&Jk)fe.evictTransientCaches(!0)},1500)}catch{}}},[])", 1),
+]
+
+# L3 — liberar world.players duplicado (pack + merged, ~34MB medidos
+# na auditoria v9) apos carreira aberta no mobile; clubs/leagues/
+# structure/squads ficam (extratores e preview de estrutura seguem).
+# players vira {} (nunca undefined: OEa/Gkn fazem Object.keys dele).
+# Antes de NEW_GAME/setup/nova carreira/aplicar mod/alternar mod:
+# persistir (flushSave) e location.reload() — padrao __wlfV9BaseFreed.
+PERF_PATCHES_WORLD = [
+    # helper: libera uma vez + reload persistindo antes
+    (["function FSe(){const e=typeof navigator<\"u\"?navigator.hardwareConcurrency:void 0;"
+      "return typeof e==\"number\"&&Number.isFinite(e)&&e>0?e:4}"],
+     "globalThis.__wlfWorldFree13=store=>{try{"
+     "if(globalThis.__wlfWorldFreed||!bT()||!store?.modPacks?.length)return;"
+     "let n=0;try{const m=store.activeMods?.().merged;"
+     "if(m?.world?.players&&typeof m.world.players===\"object\"&&"
+     "Object.keys(m.world.players).length){m.world.players={};n++}}catch{}"
+     "for(const p of store.modPacks){"
+     "if(p?.world?.players&&typeof p.world.players===\"object\"&&"
+     "Object.keys(p.world.players).length){p.world.players={};n++}}"
+     "globalThis.__wlfWorldFreed=1;"
+     "if(n)try{console.info(\"[wlf] world.players liberado (v13)\")}catch{}"
+     "}catch{}};"
+     "globalThis.__wlfWorldReload13=async store=>{"
+     "try{await store?.flushSave?.()}catch{}"
+     "try{location.reload()}catch{}};\n"
+     "function FSe(){const e=typeof navigator<\"u\"?navigator.hardwareConcurrency:void 0;"
+     "return typeof e==\"number\"&&Number.isFinite(e)&&e>0?e:4}", 1),
+    # gatilho: evict com carreira aberta (nao menu/nova carreira)
+    (["bT()&&(Jk=null),JYo(),"],
+     "bT()&&this.state&&!this.placeholder&&"
+     "!/^(MAIN_MENU|NEW_GAME)$/.test(this.state.currentView||\"\")&&"
+     "globalThis.__wlfWorldFree13?.(this),bT()&&(Jk=null),JYo(),", 1),
+    # guardas de reload
+    # guarda depois do trecho v11 inteiro (preserva o new da v11)
+    (["static setView(a){if(this.state){bT()&&"
+      "(/^(OFFICE|STADIUM_FINANCE|TRANSFERS|DATA_ROOM)$/.test(a)?"
+      "this.evictTransientCaches(!0):setTimeout(()=>"
+      "this.evictTransientCaches(Date.now()-this.lastPressureEvictAt>2e4),350));"],
+     "static setView(a){if(this.state){bT()&&"
+     "(/^(OFFICE|STADIUM_FINANCE|TRANSFERS|DATA_ROOM)$/.test(a)?"
+     "this.evictTransientCaches(!0):setTimeout(()=>"
+     "this.evictTransientCaches(Date.now()-this.lastPressureEvictAt>2e4),350));"
+     "if(globalThis.__wlfWorldFreed&&a===\"NEW_GAME\")"
+     "{globalThis.__wlfWorldReload13?.(this);return}", 1),
+    (["static beginSetup(){this.setupSeed=OM(),this.setupCoaches=void 0,"
+      "this.ensureModWorldFiles()}"],
+     "static beginSetup(){if(globalThis.__wlfWorldFreed)"
+     "{globalThis.__wlfWorldReload13?.(this);return}"
+     "this.setupSeed=OM(),this.setupCoaches=void 0,"
+     "this.ensureModWorldFiles()}", 1),
+    (["static async startNewCareer(a,t,o,n=\"WORLD_LEAGUE\",r=\"PRO\",i){"
+      "if(await this.flushSave(),"],
+     "static async startNewCareer(a,t,o,n=\"WORLD_LEAGUE\",r=\"PRO\",i){"
+     "if(globalThis.__wlfWorldFreed){await this.flushSave().catch(()=>{});"
+     "location.reload();return!1}if(await this.flushSave(),", 1),
+    (["static async applyModsToCareer(){"
+      "if(!this.state||this.placeholder)return ne(\"mods.applyCareer.none\");"],
+     "static async applyModsToCareer(){"
+     "if(!this.state||this.placeholder)return ne(\"mods.applyCareer.none\");"
+     "if(globalThis.__wlfWorldFreed){await this.flushSave().catch(()=>{});"
+     "location.reload();return ne(\"mods.applyCareer.none\")}", 1),
+    (["static setEnabledMods(a){const wlfOld=JSON.stringify(this.enabledMods);"
+      "this.enabledMods=[...new Set(a)];this.modWorldFilesGen++;"
+      "this.modWorldFilesRead=null;this.modsChanged();"
+      "this.state?.currentView===\"NEW_GAME\"&&this.ensureModWorldFiles();"
+      "const wlfSaved=Xf(S6e,this.enabledMods)"
+      ".catch(t=>console.warn(\"Mods setting not kept:\",t));"
+      "globalThis.__wlfV9BaseFreed&&wlfOld!==JSON.stringify(this.enabledMods)"
+      "&&wlfSaved.then(()=>location.reload())}"],
+     "static setEnabledMods(a){const wlfOld=JSON.stringify(this.enabledMods);"
+     "this.enabledMods=[...new Set(a)];this.modWorldFilesGen++;"
+     "this.modWorldFilesRead=null;this.modsChanged();"
+     "this.state?.currentView===\"NEW_GAME\"&&this.ensureModWorldFiles();"
+     "const wlfSaved=Xf(S6e,this.enabledMods)"
+     ".catch(t=>console.warn(\"Mods setting not kept:\",t));"
+     "(globalThis.__wlfV9BaseFreed||globalThis.__wlfWorldFreed)"
+     "&&wlfOld!==JSON.stringify(this.enabledMods)"
+     "&&wlfSaved.then(()=>location.reload())}", 1),
+]
+
+# L4 — partida CPU (sem tocar simulacao/apresentacao do motor)
+PERF_PATCHES_PARTIDA = [
+    # recorder.sample a 15Hz no mobile (observador puro provado na
+    # auditoria; escrita de frame segue 10Hz dentro do sample)
+    (["this.recorder?.sample(),this.statWatch?.step(this)"],
+     "((globalThis.__wlfMob13??=bT())&&this.stepCount%2===1||"
+     "this.recorder?.sample()),this.statWatch?.step(this)", 1),
+    # orcamento de fatia do scheduler de avanco (main) 7 -> 4ms no
+    # mobile; so fatiamento do generator, sequencia de estados igual.
+    # O orcamento do motor ao vivo (7,5ms) e o polling do feed (50ms)
+    # moram no chunk LiveMatchView, fora do patch main+entrada+css.
+    (["const Fea=7,qun=3,Oea=18,$un=50,"],
+     "const Fea=bT()?4:7,qun=3,Oea=18,$un=50,", 1),
+]
+
+PERF_PATCHES = (PERF_PATCHES_3D_LEVE + PERF_PATCHES_MEMORIA
+                + PERF_PATCHES_WORLD + PERF_PATCHES_PARTIDA)
+PERF_PATCHES_ENTRADA = PERF_PATCHES_3D_LEVE_ENTRADA
+
+MAIN_PATCHES = MAIN_PATCHES + PERF_PATCHES
+
 ENTRADA_OLD = 'const r=await fetch("/packs.json");\nif(!r.ok)throw Error("Oficina indisponível");\nconst packs=await r.json();\nglobalThis.wlfMods={packs,scanning:false,downloading:[],rescan:async()=>({packs,downloading:[]})};'
 
 ENTRADA_NEW = '// WLF v9 Frente A: packs enxuto no mobile + print p/ cache de validação\n// Mod carrega sempre na abertura. API globalThis.wlfMods igual.\nconst wlfMobile=matchMedia("(pointer: coarse)").matches;\nasync function wlfLoadPacks(){\n const r=await fetch("/packs.json");\n if(!r.ok)throw Error("Oficina indisponível");\n const buf=await r.arrayBuffer();\n let print=null;\n try{\n  const d=await crypto.subtle.digest("SHA-256",buf);\n  print=[...new Uint8Array(d)].map(b=>b.toString(16).padStart(2,"0")).join("");\n }catch{}\n const packs=JSON.parse(new TextDecoder().decode(buf));\n const worldPacks=packs.filter(e=>e?.pack?.world);\n for(const e of packs){\n  // print: h4e() registra em JEa; checkMod pula u4e/KDe/lY quando o\n  // print já validou (localStorage wlf.mods.sound). Só p/ o único pack\n  // com world, p/ dois packs nunca partilharem o mesmo print.\n  if(print&&worldPacks.length===1&&e===worldPacks[0])e.print=print;\n  const p=e?.pack;\n  if(!wlfMobile||p?.manifest?.id!=="tribun-atlasi.2026"||!Array.isArray(p.pictures))continue;\n  // faces p_xxxxxxxx: viram índice Uint32 (mobile-artwork.mjs já lê\n  // entry.faces e apaga o campo); as entries saem de pictures.\n  const faces=[],keep=[];\n  for(const pic of p.pictures){\n   if(pic.kind==="faces"&&/^p_[a-f0-9]{8}$/.test(pic.id)&&pic.path==="faces/"+pic.id+".webp")\n    faces.push(parseInt(pic.id.slice(2),16));\n   else keep.push(pic);\n  }\n  if(faces.length){faces.sort((a,b)=>a-b);e.faces=faces;p.pictures=keep}\n }\n return packs;\n}\nconst packs=await wlfLoadPacks();\nglobalThis.wlfMods={packs,scanning:false,downloading:[],rescan:async()=>({packs,downloading:[]})};'
@@ -222,6 +482,23 @@ def patch_entrada(path):
     else:
         print(f"{path}: bloco UX v11 aplicado")
         text = new_text
+    # v13 L1: modo leve no entrada (pre-carga 3D pulada).
+    for olds, new, want in PERF_PATCHES_ENTRADA:
+        if new in text:
+            if text.count(new) != want:
+                raise SystemExit(f"{path}: patch entrada v13 ocorre "
+                                 f"{text.count(new)}x, esperado {want}: "
+                                 f"{new[:60]}...")
+            print(f"{path}: patch entrada v13 já aplicado, pulando")
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            counts = [text.count(old) for old in olds]
+            raise SystemExit(
+                f"{path}: padrão entrada v13 esperado {want}x, "
+                f"achou {counts}: {olds[0][:60]}...")
+        text = text.replace(found[0], new)
+        print(f"{path}: patch entrada v13 aplicado")
     open(path, "w", encoding="utf-8").write(text)
 
 
