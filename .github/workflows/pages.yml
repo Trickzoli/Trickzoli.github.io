@@ -24,6 +24,7 @@ jobs:
           mkdir _site
           unzip -q pages-package.zip -d _site
           cp -R game-package _site/game-package
+          python3 tools/patch-ios-save.py _site/assets/main-*.js _site/entrada.js
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
