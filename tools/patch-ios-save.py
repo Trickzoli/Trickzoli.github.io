@@ -1815,6 +1815,445 @@ def aplicar(text):
 MAIN_PATCHES = MAIN_PATCHES + POSICAO_PATCHES + ADVERSARIO_PATCHES
 MOBILE_CSS = MOBILE_CSS + ADVERSARIO_CSS
 
+# ---- v31 area ampliada + discos menores + escora-zona ----
+#!/usr/bin/env python3
+"""WLF v31 — AREA DO ESCANTEIO AMPLIADA no desenhador de bola parada.
+
+Patrick: jogadores ja aparecem, mas tudo junto, bolinha gordinha grudada.
+Correcao (so shell mobile paisagem baixa; desktop intacto):
+  - Vista ampliada padrao no escanteio ofensivo: o painel do campo cobre
+    lista+campo (FUNCOES continua visivel a direita) e o board e recortado
+    por transform scale(1.12) ancorado no lado da bola: largura util
+    ~540px em 844x390, visivel y<~34 (grande area + borda/SOBRA), bola e
+    batedor dentro do recorte. Botao "Campo inteiro"/"Ampliar area" alterna.
+  - Arrasto mapeia certo nos dois modos: F() do ULa usa
+    getBoundingClientRect() do campo, que ja inclui o transform — a
+    posicao gravada e a real do board (x 0..90, y 0..120), sem conversao
+    nova. Teste unitario prova a inversa zoom<->campo.
+  - Quem fica fora do recorte (REST, saida do adversario) vira indicador
+    "v Nome" na borda inferior, na posicao x real mapeada.
+  - Discos menores: puck 38->30px (28 no zoom, ~31px visual), adversario
+    24->20px, nome menor. Espacamento entre centros ~2x o da v30.
+
+Integrar DEPOIS da v30 (usa __opp). Sem formato de save novo.
+"""
+
+_HELPER = r'''
+const __wlfZoomS=1.12;
+const __wlfZoomMobile=()=>{try{return window.matchMedia(
+"(orientation:landscape) and (max-height:560px)").matches}catch{return!1}};
+const __wlfZoomDefault=(half,ball)=>half==="top"&&!!ball&&ball.y<=6&&
+__wlfZoomMobile();
+const __wlfZoomTx=ball=>ball&&ball.x<45?0:-12;
+const __wlfZoomX=(x,ball)=>__wlfZoomTx(ball)+__wlfZoomS*(5+x);
+'''
+
+_ULA_SIG = ('function ULa({board:e,onChange:a,men:t,kit:o,cloth:n,tool:r,half:i,'
+            'ballWays:s=2,lockedBall:l=!1,lockedPlayers:c,carrierIndex:d=-1,'
+            'gluePlayerToBall:u=-1,constrainBall:f,reachRadius:h,'
+            'zoneHighlight:p,allowKeeperPass:y=!1,allowKeeperRun:g=!1,'
+            'defRoles:b,onClickMan:_')
+
+_STATE_OLD = ('const v=J.useRef(null),[k,A]=J.useState(null),'
+              '[C,E]=J.useState(-1),[I,T]=J.useState(null);')
+_STATE_NEW = ('const v=J.useRef(null),[k,A]=J.useState(null),'
+              '[C,E]=J.useState(-1),[I,T]=J.useState(null),'
+              '[__zoom,__setZoom]=J.useState(()=>__wlfZoomDefault(i,e.ball));'
+              'J.useEffect(()=>{const el=v.current?.closest?.('
+              '".wlf-splan__board");el?.classList.toggle("is-zoom",__zoom);'
+              'return()=>el?.classList.remove("is-zoom")},[__zoom]);')
+
+_RETURN_OLD = ('return m.jsx("div",{className:"wlf-splan__pitch",'
+               'children:m.jsx("div",{className:i==="full"'
+               '?"wlf-splan__half is-full":i==="top"'
+               '?"wlf-splan__half is-top":"wlf-splan__half is-bottom",'
+               'children:m.jsx(lO,')
+_RETURN_NEW = (
+    'const __zoomBtn=i==="top"&&__wlfZoomMobile()?m.jsx("button",'
+    '{type:"button",className:"wlf-splan__zoomtog",'
+    'title:__zoom?"Voltar ao campo inteiro":"Ampliar a área do escanteio",'
+    'onPointerDown:ee=>ee.stopPropagation(),'
+    'onClick:()=>__setZoom(!__zoom),'
+    'children:__zoom?"Campo inteiro":"Ampliar área"}):null,'
+    '__zoomInds=__zoom?[...e.ours.map((ee,te)=>ee.y>36&&t[te]?.name?'
+    '{x:ee.x,label:"↓ "+t[te].name,kind:"ours"}:null),'
+    '...(__opp?.men??[]).map(ee=>ee.y>36?'
+    '{x:ee.x,label:"↓ "+(ee.tag??("ADV "+(ee.n??ee.badge))),kind:"opp"}:null)]'
+    '.filter(Boolean).map((ee,te)=>m.jsx("span",'
+    '{className:`wlf-splan__zoomind is-${ee.kind}`,'
+    'style:{left:`${__wlfZoomX(ee.x,e.ball)}%`},children:ee.label},'
+    '`zoomind-${te}`)):[];'
+    'return m.jsxs("div",{className:"wlf-splan__pitch",'
+    'children:[m.jsx("div",{className:(i==="full"'
+    '?"wlf-splan__half is-full":i==="top"'
+    '?"wlf-splan__half is-top":"wlf-splan__half is-bottom")'
+    '+(__zoom?" is-zoom":""),'
+    'style:{"--wlf-zoom-tx":`${__wlfZoomTx(e.ball)}%`},'
+    'children:m.jsx(lO,')
+
+_END_OLD = '})})})})}const Dda='
+_END_NEW = '})})}),__zoomBtn,__zoomInds]})}const Dda='
+
+ZOOM_PATCHES = [
+    [[_ULA_SIG], _HELPER + _ULA_SIG, 1],
+    [[_STATE_OLD], _STATE_NEW, 1],
+    [[_RETURN_OLD], _RETURN_NEW, 1],
+    [[_END_OLD], _END_NEW, 1],
+]
+
+ZOOM_CSS = r'''
+/* v31: area do escanteio ampliada + discos menores (mobile paisagem baixa).
+   Zoom: painel do campo cobre lista+campo (FUNCOES visivel a direita),
+   board recortado scale(1.12) ancorado no lado da bola via --wlf-zoom-tx.
+   F() usa o rect transformado: arrasto grava posicao real. */
+@media (orientation:landscape) and (max-height:560px){
+  .wlf-mobile .wlf-splan{position:relative}
+  .wlf-mobile .wlf-splan__pitch{position:relative}
+  .wlf-mobile .wlf-splan__board.is-zoom{
+    position:absolute;top:0;bottom:0;left:0;
+    right:calc(258px + var(--gap-section,6px));z-index:30;
+  }
+  .wlf-mobile .wlf-splan__half.is-zoom{width:100%;height:100%}
+  .wlf-mobile .wlf-splan__half.is-zoom>.wlf-board{
+    transform:translateX(var(--wlf-zoom-tx,0%)) scale(1.12);
+    transform-origin:top left;
+  }
+  /* chip do adversario dentro do campo transformado: volta p/ dentro */
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-splan__oppchip{
+    top:8px;transform:scale(.92);
+  }
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-splan__oppchip.is-left{
+    left:9%;transform-origin:top left;
+  }
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-splan__oppchip.is-right{
+    right:8%;transform-origin:top right;
+  }
+  .wlf-mobile .wlf-splan__zoomtog{
+    position:absolute;right:8px;bottom:8px;z-index:40;
+    min-height:36px;padding:6px 12px;border-radius:999px;
+    background:rgba(15,23,42,.88);color:#fff;
+    border:1px solid rgba(147,197,253,.8);
+    font:800 11px/1 var(--font-sans);cursor:pointer;
+    touch-action:manipulation;
+  }
+  .wlf-mobile .wlf-splan__zoomind{
+    position:absolute;bottom:8px;z-index:39;transform:translateX(-50%);
+    padding:3px 7px;border-radius:999px;white-space:nowrap;
+    background:rgba(15,23,42,.85);color:#fff;
+    font:700 9.5px/1.25 var(--font-sans);pointer-events:none;
+  }
+  .wlf-mobile .wlf-splan__zoomind.is-opp{
+    background:rgba(30,58,138,.88);
+  }
+  /* discos menores no desenhador inteiro (zoom e campo inteiro) */
+  .wlf-mobile .wlf-splan__pitch .wlf-puck{width:30px;height:34px}
+  .wlf-mobile .wlf-splan__pitch .wlf-puck__face{
+    width:30px;height:30px;font-size:11.5px;
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__tag{
+    font-size:8.5px;max-width:46px;
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__opp{
+    width:20px;height:20px;font-size:9.5px;border-width:1.5px;
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__opp.is-short,
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__opp.is-outlet{
+    width:18px;height:18px;font-size:9px;
+  }
+  /* no zoom o board escala 1.12: disco um pouco menor p/ ~31px visual */
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-puck{width:28px;height:32px}
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-puck__face{
+    width:28px;height:28px;font-size:11px;
+  }
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-splan__tag{
+    font-size:8px;max-width:52px;
+  }
+}
+'''
+
+
+def aplicar(text):
+    for olds, new, want in ZOOM_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+#!/usr/bin/env python3
+"""WLF v31 frente ESCORA-ZONA — escorar para uma AREA, nao para um nome.
+
+Patrick: ESCORAR e para uma zona onde aliados esperam; ele escolhe/marca a
+zona (presets ou arrastando no campinho ampliado), quem estiver nela ataca
+o desvio. Precisao nao e 100%: depende de cabeceio/impulsao/disputa.
+
+Motor (intentHeader): ja modela alvo + erro angular gaussiano
+sigma=.06+(1-heading)*.14+(1-known)*.10 rad. Adaptacao: plan.intentZone
+{x,y} (coords do board) vira alvo {d,o} na leitura (Yre), atravessa o
+registro (reg) e o intentHeader mira o CENTRO DA ZONA com o mesmo ruido;
+o aliado mais perto da zona e quem ataca o desvio (registerKick/noTouch).
+Save antigo com intentTo (companheiro nomeado) continua funcionando:
+zona ausente -> comportamento anterior; na tela, a zona aparece sobre o
+companheiro antigo ate ele escolher uma zona (ai intentTo e limpo).
+
+Dispersao honesta na tela: elipse = sigma do motor (distancia escorador->
+zona x sigma angular; heading aproximado pelo aerial, que e o atributo
+exposto na tela) e rotulo "±Xm · ~Y%" com Y = P(ganhar a disputa, aerial+
+forca vs melhor marcador) x P(bola cair a <=2,2m do centro). Estimativa,
+rotulada como tal; nao promete precisao que o motor nao entrega.
+
+Integrar DEPOIS de adversario+zoom (usa __opp/__oppInfo). Sem save novo
+alem do campo intentZone no plano (JSON generico; whitelists da UI
+atualizadas: snapshot/undo/copia/leitura).
+"""
+
+_HELPER = r'''
+const __wlfFlickPresets=s=>[
+{id:"segundo-pau",label:"Segundo pau",x:45-8*s,y:9},
+{id:"penalti",label:"Marca do pênalti",x:45,y:12.6},
+{id:"pequena",label:"Entrada da pequena área",x:45,y:6},
+{id:"borda",label:"Borda da área",x:45,y:19},
+{id:"primeiro-pau",label:"Primeiro pau",x:45+10*s,y:7}];
+const __wlfFlickPresetId=(zone,side)=>{
+if(!zone)return"";
+const p=__wlfFlickPresets(side).find(p=>
+Math.abs(p.x-zone.x)<=1.5&&Math.abs(p.y-zone.y)<=1.5);
+return p?p.id:"livre";};
+const __wlfFlickCalc=(atk,zone,heading,strength,known,oppBest)=>{
+const dx=(zone.x-atk.x)/90*68,dy=(zone.y-atk.y)/120*105,
+dist=Math.max(1,Math.hypot(dx,dy)),
+sigmaAng=.06+(1-heading)*.14+(1-known)*.10,
+sigmaM=dist*sigmaAng,
+clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),
+win=1/(1+Math.exp(-(((heading+strength)/2-oppBest)*4))),
+inZone=1-Math.exp(-(2.2*2.2)/(2*sigmaM*sigmaM));
+return{dist,sigmaM,rx:clamp(sigmaM/68*90,2.5,14),
+ry:clamp(sigmaM/105*120,2.5,14),win,inZone,
+quality:Math.round(win*inZone*100)};};
+'''
+
+_ESCORA_OLD = (
+    'const __escoraRow=m.jsxs("div",{className:"wlf-splan__rolerow",'
+    'children:[m.jsx("span",{className:"wlf-splan__rolelabel",'
+    'children:"ESCORA PRA"}),m.jsx(_n,{label:w("splan.intent.to"),compact:!0,'
+    'value:A?.intentTo?String(A.intentTo):"",options:[{id:"",label:"—"},'
+    '...t.slice(1).map((__xe,__We)=>({id:String(__We+1),label:le(__We+1)}))'
+    '.filter(__xe=>{const __slot=Number(__xe.id);'
+    'return __slot!==ae&&__roleSlots[__slot]!=="attack"'
+    '&&__roleSlots[__slot]!=="attack2"})],'
+    'onChange:__val=>{if(!A)return;const __slot=Number(__val)||0;'
+    'let __bd=__slot?__posBoard(__slot,__posFor("escora",0)):null;'
+    'const __atk=__slotsOf("attack")[0];'
+    'if(__slot&&!A.intent&&__atk&&__atk!==__slot)'
+    '__bd=__posBoard(__atk,__posFor("attack",0,"flick"),__bd??X)??__bd;'
+    'N({...A,...(__bd?{board:__bd}:{}),intentTo:__slot||void 0,'
+    '...(__val&&!A.intent?{intent:"flick"}:{})})}})]},"escora");')
+
+_ESCORA_NEW = (
+    'const __escoraSide=(X?.ball?.x??89)>=45?1:-1,'
+    '__escoraRow=m.jsxs("div",{className:"wlf-splan__rolerow",'
+    'children:[m.jsx("span",{className:"wlf-splan__rolelabel",'
+    'children:"ESCORAR PARA"}),m.jsx(_n,{label:"Zona da escorada",compact:!0,'
+    'value:A?.intentZone?__wlfFlickPresetId(A.intentZone,__escoraSide)'
+    ':A?.intentTo?"legado":"",'
+    'options:[{id:"",label:"—"},'
+    '...__wlfFlickPresets(__escoraSide).map(__p=>({id:__p.id,label:__p.label})),'
+    '{id:"livre",label:"Zona livre (arrastar no campo)"},'
+    '...(A?.intentTo&&!A?.intentZone'
+    '?[{id:"legado",label:"Companheiro (plano antigo)"}]:[])],'
+    'onChange:__val=>{if(!A||__val==="legado")return;'
+    'if(!__val){N({...A,intentZone:void 0,intentTo:void 0});return}'
+    'const __p=__wlfFlickPresets(__escoraSide).find(__q=>__q.id===__val),'
+    '__zone=__p?{x:__p.x,y:__p.y}:A.intentZone??{x:45-8*__escoraSide,y:9},'
+    '__atk=__slotsOf("attack")[0];'
+    'let __bd=null;'
+    'if(!A.intent&&__atk)__bd=__posBoard(__atk,__posFor("attack",0,"flick"));'
+    'N({...A,...(__bd?{board:__bd}:{}),intentZone:__zone,intentTo:void 0,'
+    '...(!A.intent?{intent:"flick"}:{})})}})]},"escora");')
+
+_FLICK_CALC = (
+    'const __flick=(()=>{if(!A||!X||!t5(A.situation)||'
+    '(A.intent!=="flick"&&A.intent!=="mixed"))return null;'
+    'const __atk=(A.roles??[]).indexOf("attack");if(__atk<=0)return null;'
+    'const __zone=A.intentZone??(A.intentTo&&X.ours[A.intentTo]'
+    '?{x:X.ours[A.intentTo].x,y:X.ours[A.intentTo].y}:null);'
+    'if(!__zone)return null;'
+    'const __n=t[__atk]?.n,'
+    '__head=__oppInfo?.ownAerial?.[__n]??.65,'
+    '__str=__oppInfo?.ownStrength?.[__n]??.65,'
+    '__known=Math.max(0,Math.min(1,r?.(A.id)??1)),'
+    '__oppBest=__oppInfo?.defs?.length?__oppInfo.defs[0].score/2:.65,'
+    '__c=__wlfFlickCalc(X.ours[__atk],__zone,__head,__str,__known,__oppBest);'
+    'return{...__zone,atk:X.ours[__atk],rx:__c.rx,ry:__c.ry,'
+    'label:`ZONA DA ESCORA ±${__c.sigmaM.toFixed(1).replace(".",",")}m'
+    ' · ~${__c.quality}%`,'
+    'sub:`estimativa · disputa ${__c.win>=.6?"favorável"'
+    ':__c.win>=.45?"equilibrada":"difícil"} · arraste a zona`,'
+    'onMove:__pt=>N({...A,intentZone:{'
+    'x:Math.max(8,Math.min(82,Math.round(__pt.x*10)/10)),'
+    'y:Math.max(3,Math.min(30,Math.round(__pt.y*10)/10))},'
+    'intentTo:void 0,intent:A.intent??"flick"})};})();')
+
+ESCORA_PATCHES = [
+    # E1 helper antes do __wlfOppInfo
+    [['const __wlfOppInfo=()=>{'], _HELPER + 'const __wlfOppInfo=()=>{', 1],
+    # E2 ownStrength no oppInfo
+    [['ownAerial[p.number]=at(p).aerial??.5;'],
+     'ownAerial[p.number]=at(p).aerial??.5;'
+     'ownStrength[p.number]=at(p).strength??.5;', 1],
+    [['const ownAerial={};'], 'const ownAerial={},ownStrength={};', 1],
+    [['outlet:fw?{n:fw.n}:null,ownAerial};'],
+     'outlet:fw?{n:fw.n}:null,ownAerial,ownStrength};', 1],
+    # E3 prop flick no ULa + ref de arrasto da zona
+    [['onClickMan:_,opp:__opp'], 'onClickMan:_,opp:__opp,flick:__flick', 1],
+    [['[__zoom,__setZoom]=J.useState(()=>__wlfZoomDefault(i,e.ball));'],
+     '[__zoom,__setZoom]=J.useState(()=>__wlfZoomDefault(i,e.ball)),'
+     '__flickDrag=J.useRef(!1);', 1],
+    # E4 elipse + linha escorador->zona no svg
+    [['__opp?.men?.filter(ee=>ee.link).map((ee,te)=>'],
+     '__flick&&m.jsxs("g",{className:"wlf-splan__flickzone",'
+     'pointerEvents:"none",children:['
+     'm.jsx("ellipse",{cx:__flick.x,cy:__flick.y,rx:__flick.rx,ry:__flick.ry}),'
+     'm.jsx("line",{x1:__flick.atk.x,y1:__flick.atk.y,'
+     'x2:__flick.x,y2:__flick.y})]}),'
+     '__opp?.men?.filter(ee=>ee.link).map((ee,te)=>', 1],
+    # E5 rotulo + alca arrastavel da zona (antes dos discos do adversario)
+    [['__opp?.men?.map((ee,te)=>m.jsxs("span",{className:`wlf-splan__opp'],
+     '__flick&&m.jsxs("span",{className:"wlf-splan__flicktag",'
+     'style:V(__flick),title:"Zona da escorada — arraste para posicionar. "'
+     '+__flick.sub,onPointerDown:ee=>{ee.stopPropagation();'
+     'ee.currentTarget.setPointerCapture?.(ee.pointerId);'
+     '__flickDrag.current=!0},'
+     'onPointerMove:ee=>{__flickDrag.current&&__flick.onMove?.(F(ee))},'
+     'onPointerUp:()=>{__flickDrag.current=!1},'
+     'onPointerCancel:()=>{__flickDrag.current=!1},'
+     'children:[__flick.label,m.jsx("small",{children:__flick.sub})]}),'
+     '__opp?.men?.map((ee,te)=>m.jsxs("span",{className:`wlf-splan__opp', 1],
+    # E6 calcula __flick no RZn e passa ao ULa
+    [['const __opp=A&&A.situation==="cornerFor"&&X?'],
+     _FLICK_CALC + 'const __opp=A&&A.situation==="cornerFor"&&X?', 1],
+    [['onClickMan:Y,opp:__opp'], 'onClickMan:Y,opp:__opp,flick:__flick', 1],
+    # E7 seletor ESCORAR PARA (zona) no lugar de ESCORA PRA (nome)
+    [[_ESCORA_OLD], _ESCORA_NEW, 1],
+    # E8 whitelists da UI: snapshot, undo, copia, leitura Q
+    [['...xe.intent?{intent:xe.intent,intentTo:xe.intentTo}:{},'
+      '...xe.customKicker?{customKicker:!0}:{}}),F='],
+     '...xe.intent?{intent:xe.intent,intentTo:xe.intentTo,'
+     'intentZone:xe.intentZone}:{},'
+     '...xe.customKicker?{customKicker:!0}:{}}),F=', 1],
+    [['intent:xe.intent,intentTo:xe.intentTo};'],
+     'intent:xe.intent,intentTo:xe.intentTo,intentZone:xe.intentZone};', 1],
+    [['...A.intent?{intent:A.intent,intentTo:A.intentTo}:{},'
+      '...A.customKicker?{customKicker:!0}:{}};a([...e,xe])'],
+     '...A.intent?{intent:A.intent,intentTo:A.intentTo,'
+     'intentZone:A.intentZone}:{},'
+     '...A.customKicker?{customKicker:!0}:{}};a([...e,xe])', 1],
+    [['Q=A&&X?Yre({situation:A.situation,board:X,roles:A.roles,'
+      'intent:A.intent,intentTo:A.intentTo}):null'],
+     'Q=A&&X?Yre({situation:A.situation,board:X,roles:A.roles,'
+     'intent:A.intent,intentTo:A.intentTo,intentZone:A.intentZone}):null', 1],
+    # E9 leitura Yre: zona vira {d,o} no homem do ATACAR
+    [['ai>0&&(d[ai].intent=e.intent,'
+      'e.intentTo>0&&e.intentTo!==ai&&(d[ai].intentTo=e.intentTo))'],
+     'ai>0&&(d[ai].intent=e.intent,'
+     'e.intentTo>0&&e.intentTo!==ai&&(d[ai].intentTo=e.intentTo),'
+     'e.intentZone&&Number.isFinite(e.intentZone.x)'
+     '&&(d[ai].intentZone=i(e.intentZone)))', 1],
+    # E10 registro no motor
+    [['reg:(p,role,known,restart,match,intent,intentTo)=>{'
+      '__wlfAze.includes(role)||role==="attack2"||role==="decoy2"'
+      '?info.set(p,{role,known:clamp(known,0,1),restart,at:match.t,'
+      '...(intent?{intent,intentTo}:{})}):info.delete(p)}'],
+     'reg:(p,role,known,restart,match,intent,intentTo,intentZone)=>{'
+      '__wlfAze.includes(role)||role==="attack2"||role==="decoy2"'
+      '?info.set(p,{role,known:clamp(known,0,1),restart,at:match.t,'
+      '...(intent?{intent,intentTo,intentZone}:{})}):info.delete(p)}', 1],
+    [['__wlfSP.reg(E,I.role,1-k,a,e,I.intent,I.intentTo)'],
+     '__wlfSP.reg(E,I.role,1-k,a,e,I.intent,I.intentTo,I.intentZone)', 1],
+    # E11 intentHeader mira a zona (legado intentTo intacto sem zona)
+    [['const rec=i.intentTo?e.teams[a.side].onPitch.find('
+      'p=>p.id===i.intentTo||e.teams[a.side].planKey(p)===i.intentTo):null;'
+      'let flick=i.intent==="flick";'],
+     'const rec=i.intentTo?e.teams[a.side].onPitch.find('
+     'p=>p.id===i.intentTo||e.teams[a.side].planKey(p)===i.intentTo):null,'
+     'zt=i.intentZone?{x:s-(s>52.5?1:-1)*i.intentZone.d,'
+     'y:Ce+i.intentZone.o*(Math.sign(e.ball.y-Ce)||Math.sign(a.y-Ce)||1)}:null,'
+     'zrec=zt?e.teams[a.side].onPitch.filter(p=>p!==a&&!p.sentOff)'
+     '.sort((p,q)=>dist(p,zt)-dist(q,zt))[0]??null:null,'
+     'recEff=zt?zrec:rec;let flick=i.intent==="flick";', 1],
+    [['press=Math.min(press,dist(d,a));rec&&(free=Math.min(free,dist(d,rec)))}'
+      'flick=!!rec&&'],
+     'press=Math.min(press,dist(d,a));'
+     '(zt||recEff)&&(free=Math.min(free,dist(d,zt??recEff)))}'
+     'flick=!!(zt||recEff)&&', 1],
+    [['if(flick&&(!rec||rec.sentOff||rec.injured))return!1;'],
+     'if(flick&&!zt&&(!rec||rec.sentOff||rec.injured))return!1;', 1],
+    [['to:rec?rec.id:null});if(flick){const tx=rec.x+rec.vx*.35,'
+      'ty=rec.y+rec.vy*.35,'],
+     'to:recEff?recEff.id:null});if(flick){'
+     'const tx=zt?zt.x:rec.x+rec.vx*.35,ty=zt?zt.y:rec.y+rec.vy*.35,', 1],
+    [['e.registerKick(a,"HEADER",rec,tx,ty);'
+      'a.setAct(xa.HEADER,tS,ang);rec.noTouchT=0;return!0}'],
+     'e.registerKick(a,"HEADER",recEff,tx,ty);'
+     'a.setAct(xa.HEADER,tS,ang);recEff&&(recEff.noTouchT=0);return!0}', 1],
+    # E12 familiaridade/complexidade contam a zona como contavam o nome
+    [['+ (plan?.intentTo ? .8 : 0)'],
+     '+ ((plan?.intentTo || plan?.intentZone) ? .8 : 0)', 1],
+    [['|| (plan?.intent && plan?.intentTo)) cp += .5;'],
+     '|| (plan?.intent && (plan?.intentTo || plan?.intentZone))) cp += .5;', 1],
+    [['if ((old.intentTo ?? 0) !== (plan.intentTo ?? 0)) retention *= .65;'],
+     'if ((old.intentTo ?? 0) !== (plan.intentTo ?? 0) || '
+     'JSON.stringify(old.intentZone ?? null) !== '
+     'JSON.stringify(plan.intentZone ?? null)) retention *= .65;', 1],
+]
+
+ESCORA_CSS = r'''
+/* v31 escora-zona: elipse de dispersao + rotulo arrastavel da zona. */
+.wlf-splan__flickzone ellipse{
+  fill:rgba(74,222,128,.20);stroke:#4ade80;stroke-width:.55;
+  stroke-dasharray:1.8 1.2;
+}
+.wlf-splan__flickzone line{
+  stroke:#4ade80;stroke-width:.5;stroke-dasharray:1.6 1.2;opacity:.8;
+}
+.wlf-splan__flicktag{
+  position:absolute;transform:translate(-50%,-130%);z-index:7;
+  padding:4px 7px;border-radius:8px;text-align:center;white-space:nowrap;
+  background:rgba(5,46,22,.88);color:#dcfce7;
+  border:1px solid rgba(74,222,128,.85);
+  font:800 9.5px/1.25 var(--font-sans);cursor:grab;touch-action:none;
+}
+.wlf-splan__flicktag small{
+  display:block;font-weight:600;font-size:8.5px;opacity:.88;
+}
+@media (orientation:landscape) and (max-height:560px){
+  .wlf-mobile .wlf-splan__flicktag{font-size:9px;padding:5px 7px}
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-splan__flicktag{
+    transform:translate(-50%,-130%) scale(.92);
+  }
+}
+'''
+
+
+def aplicar(text):
+    for olds, new, want in ESCORA_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+MAIN_PATCHES = MAIN_PATCHES + ZOOM_PATCHES + ESCORA_PATCHES
+MOBILE_CSS = MOBILE_CSS + ZOOM_CSS + ESCORA_CSS
+
 def patch_main(path):
     text = open(path, encoding='utf-8').read()
     for idx, (olds, new, want) in enumerate(MAIN_PATCHES):
@@ -1861,7 +2300,7 @@ def patch_main(path):
 #
 # Opcional, recomendado: embutir o marcador exato da build no main,
 # somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
-#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v30*/function hb(e,a=!1){", 1]]
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v31*/function hb(e,a=!1){", 1]]
 # (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
 # aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
 
@@ -1904,7 +2343,7 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v30";
+const WLF_BUILD = "v31";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
@@ -2140,7 +2579,7 @@ def patch_entrada_v29(text):
 V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
 
 V29_MAIN_PATCHES = [
-  [["function hb(e,a=!1){"], "/*WLF_BUILD_v30*/function hb(e,a=!1){", 1],
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v31*/function hb(e,a=!1){", 1],
   [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
   [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
     "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
