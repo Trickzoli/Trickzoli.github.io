@@ -2510,6 +2510,476 @@ def aplicar(text):
 MAIN_PATCHES = MAIN_PATCHES + ZOOM32_PATCHES + ESCORA_V32_PATCHES
 MOBILE_CSS = MOBILE_CSS + ZOOM32_CSS + ESCORA_V32_CSS
 
+# ---- v33: zoom sem tela preta + pinca/pan + discos/chip/fantasmas ----
+#!/usr/bin/env python3
+"""WLF v33 — frente-zoom: tela preta do Ampliar + zoom/pan no campinho.
+
+Base: main+mobile.css ja com v32. Integrar DEPOIS da v32:
+    MAIN_PATCHES = MAIN_PATCHES + ZOOM33_PATCHES
+    MOBILE_CSS = MOBILE_CSS + ZOOM33_CSS   (no FIM: sobrescreve v31/v29b)
+Sem formato de save novo. Desktop intacto (tudo gated mobile paisagem
+baixa, como v31/v32).
+
+Diagnostico (contas e prova em auditoria.md):
+  1) FUNCOES some — provado por geometria do print: o board virava
+     position:absolute (fora do fluxo do grid 158/1fr/252), o painel
+     lateral (FUNCOES) era auto-posicionado na coluna do meio, debaixo
+     do board (z-30), e a coluna da direita ficava vazia.
+  2) Campo preto — os unicos deltas do modo ampliado eram: painel
+     absoluto cobrindo o grid, half width/height:100% e transform
+     translate+scale no .wlf-board (container-type:inline-size +
+     overflow:hidden, dentro de half overflow:hidden e painel com
+     clip-path). Sem Safari aqui nao da para isolar qual delta o
+     WebKit nao pinta; a correcao remove os tres.
+
+Correcao + zoom/pan (mesma tecnica, sem transform):
+  - Grid em fluxo: com board.is-zoom, :has() muda as colunas para
+    1fr 252px, esconde a lista e fixa board na coluna 1 e FUNCOES
+    (side) na coluna 2, a direita. Sem :has, degrada para o grid
+    normal com FUNCOES visivel (nunca preto/coberto).
+  - Recorte por posicionamento/tamanho: half absolute inset:0 no
+    pitch; board absolute com width/left/top em cqw a partir da
+    vista {k,l,t} (k = largura do board em larguras do half;
+    l/t = deslocamento em larguras do half). Nivel area k=1.12 e
+    EXATAMENTE o enquadramento que a v31 tentava com scale(1.12).
+  - Zoom: botoes + / - (passo x1.25, k 1..2.5, ancora no centro) e
+    pinca de dois dedos (continuo, ancora no ponto medio + pan do
+    ponto medio). Pan: arrastar o fundo com a ferramenta mover (ou
+    nenhuma); arrastar jogador continua arrastando jogador (alvo
+    .wlf-draw__magnet nao inicia pan; pinca cancela o arrasto em
+    curso). Botao "Campo inteiro" volta; "Ampliar area" reabre na
+    area do lado da bola.
+  - Coordenadas: F() do ULa ja usa getBoundingClientRect() do campo
+    (layout real, sem transform), entao a posicao gravada e a real
+    do board (x 0..90, y 0..120) em qualquer k/pan. Teste prova a
+    inversa tela<->campo e o arrasto gravando exato em cada nivel.
+  - Discos nao crescem com k: tamanho via var --wlf-puck/--wlf-opp
+    ~28/sqrt(k/1.12)px (20..30px), legivel no detalhe sem tapar.
+"""
+
+_HELPER_OLD = """const __wlfZoomS=1.12;
+const __wlfZoomMobile=()=>{try{return window.matchMedia(
+"(orientation:landscape) and (max-height:560px)").matches}catch{return!1}};
+const __wlfZoomDefault=(half,ball)=>half==="top"&&!!ball&&ball.y<=6&&
+__wlfZoomMobile();
+const __wlfZoomTx=ball=>ball&&ball.x<45?0:-12;
+const __wlfZoomX=(x,ball)=>__wlfZoomTx(ball)+__wlfZoomS*(5+x);"""
+
+_HELPER_NEW = """const __wlfZoomMobile=()=>{try{return window.matchMedia(
+"(orientation:landscape) and (max-height:560px)").matches}catch{return!1}};
+const __wlfZoomDefault=(half,ball)=>half==="top"&&!!ball&&ball.y<=6&&
+__wlfZoomMobile();
+/* vista {k,l,t}: board com largura k x half, left l e top t em
+   larguras do half (l,t<=0). ah = altura/largura do half. */
+const __wlfZoomInit=ball=>({k:1.12,l:ball&&ball.x<45?0:-.12,t:0});
+const __wlfZoomClamp=(vw,ah)=>{const k=Math.max(1,Math.min(2.5,vw.k));
+return{k,l:Math.max(1-k,Math.min(0,vw.l)),
+t:Math.max(ah-1.4*k,Math.min(0,vw.t))}};
+const __wlfZoomAnchor=(vw,k2,px,py,ah)=>{const fx=(px-vw.l)/vw.k,
+fy=(py-vw.t)/(1.4*vw.k);return __wlfZoomClamp(
+{k:k2,l:px-fx*k2,t:py-fy*1.4*k2},ah)};
+const __wlfZoomX=(x,vw)=>vw.l*100+vw.k*(5+x);"""
+
+_STATE_OLD = ('[__zoom,__setZoom]=J.useState(()=>__wlfZoomDefault(i,e?.ball)),'
+              '__flickDrag=J.useRef(!1);')
+_STATE_NEW = ('[__zoom,__setZoom]=J.useState(()=>__wlfZoomDefault(i,e?.ball)),'
+              '[__zoomView,__setZoomView]=J.useState('
+              '()=>__wlfZoomInit(e?.ball)),'
+              '__zoomPtrs=J.useRef(new Map()),'
+              '__zoomGesture=J.useRef(null),'
+              '__flickDrag=J.useRef(!1);')
+
+# handlers + botoes +/- injetados antes do __zoomBtn existente
+_HANDLERS = (
+    '__zoomPitch=()=>v.current?.closest?.(".wlf-splan__pitch"),'
+    '__zoomAh=()=>{const el=__zoomPitch();'
+    'return el&&el.clientWidth?el.clientHeight/el.clientWidth:.506},'
+    '__zoomStep=f=>__setZoomView(vw=>__wlfZoomAnchor('
+    'vw,vw.k*f,.5,__zoomAh()/2,__zoomAh())),'
+    '__zoomPD=ee=>{if(!__zoomOn)return;const pts=__zoomPtrs.current;'
+    'pts.set(ee.pointerId,{x:ee.clientX,y:ee.clientY});'
+    'if(pts.size===2){const ab=[...pts.values()];'
+    '__zoomGesture.current={mode:"pinch",'
+    'd:Math.hypot(ab[0].x-ab[1].x,ab[0].y-ab[1].y)||1,view:__zoomView,'
+    'mid:{x:(ab[0].x+ab[1].x)/2,y:(ab[0].y+ab[1].y)/2}};'
+    'N(null);A(null);E(-1);ee.stopPropagation();return}'
+    'if(pts.size===1&&(r==="move"||r==="none")&&'
+    '!ee.target?.closest?.(".wlf-draw__magnet,button,input"))'
+    '__zoomGesture.current={mode:"pan",x:ee.clientX,y:ee.clientY,'
+    'view:__zoomView}},'
+    '__zoomPM=ee=>{const pts=__zoomPtrs.current;'
+    'if(!pts.has(ee.pointerId))return;'
+    'pts.set(ee.pointerId,{x:ee.clientX,y:ee.clientY});'
+    'const g=__zoomGesture.current,el=__zoomPitch();'
+    'if(!g||!el||!el.clientWidth)return;'
+    'const rect=el.getBoundingClientRect(),ah=rect.height/rect.width;'
+    'if(g.mode==="pinch"&&pts.size>=2){const ab=[...pts.values()],'
+    'd=Math.hypot(ab[0].x-ab[1].x,ab[0].y-ab[1].y)||1,'
+    'mid={x:(ab[0].x+ab[1].x)/2,y:(ab[0].y+ab[1].y)/2};'
+    'let vw=__wlfZoomAnchor(g.view,g.view.k*d/g.d,'
+    '(g.mid.x-rect.left)/rect.width,(g.mid.y-rect.top)/rect.width,ah);'
+    'vw=__wlfZoomClamp({k:vw.k,'
+    'l:vw.l+(mid.x-g.mid.x)/rect.width,'
+    't:vw.t+(mid.y-g.mid.y)/rect.width},ah);'
+    '__setZoomView(vw);ee.stopPropagation();ee.preventDefault?.()}'
+    'else if(g.mode==="pan"&&pts.size===1)'
+    '__setZoomView(__wlfZoomClamp({k:g.view.k,'
+    'l:g.view.l+(ee.clientX-g.x)/rect.width,'
+    't:g.view.t+(ee.clientY-g.y)/rect.width},ah))},'
+    '__zoomPU=ee=>{__zoomPtrs.current.delete(ee.pointerId);'
+    'if(__zoomPtrs.current.size===0)__zoomGesture.current=null;'
+    'else if(__zoomGesture.current?.mode==="pinch")'
+    '__zoomGesture.current={mode:"dead"}},'
+    '__zoomBtns=__zoomOn&&__wlfZoomMobile()?[m.jsx("button",'
+    '{type:"button",className:"wlf-splan__zoomtog is-zout",'
+    '"aria-label":"Diminuir zoom","aria-disabled":__zoomView.k<=1.001,'
+    'onPointerDown:ee=>ee.stopPropagation(),'
+    'onClick:()=>__zoomStep(1/1.25),children:"−"},"zoom-out"),'
+    'm.jsx("button",{type:"button",'
+    'className:"wlf-splan__zoomtog is-zin",'
+    '"aria-label":"Aumentar zoom","aria-disabled":__zoomView.k>=2.499,'
+    'onPointerDown:ee=>ee.stopPropagation(),'
+    'onClick:()=>__zoomStep(1.25),children:"+"},"zoom-in")]:null,'
+)
+
+ZOOM33_PATCHES = [
+    # helper: vista {k,l,t} pura/testavel no lugar de scale/tx fixos
+    [[_HELPER_OLD], _HELPER_NEW, 1],
+    # estado da vista + refs de gesto (hooks incondicionais)
+    [[_STATE_OLD], _STATE_NEW, 1],
+    # handlers de pinca/pan + botoes +/- antes do botao existente
+    [['const __zoomOn=__zoom&&i==="top",__zoomBtn='],
+     'const __zoomOn=__zoom&&i==="top",' + _HANDLERS + '__zoomBtn=', 1],
+    # Ampliar reabre na area do lado da bola; Campo inteiro so desliga
+    [['onClick:()=>__setZoom(!__zoom),children:__zoom?"Campo inteiro"'],
+     'onClick:()=>{if(!__zoom)__setZoomView(__wlfZoomInit(e?.ball));'
+     '__setZoom(!__zoom)},children:__zoom?"Campo inteiro"', 1],
+    # indicadores seguem a vista e ficam dentro do painel no detalhe
+    [['style:{left:`${__wlfZoomX(ee.x,e?.ball)}%`}'],
+     'style:{left:`${Math.max(6,Math.min(94,'
+     '__wlfZoomX(ee.x,__zoomView)))}%`}', 1],
+    # gestos em capture no pitch (pinca vence arrasto/desenho)
+    [['return m.jsxs("div",{className:"wlf-splan__pitch",children:['],
+     'return m.jsxs("div",{className:"wlf-splan__pitch",'
+     'onPointerDownCapture:__zoomPD,onPointerMoveCapture:__zoomPM,'
+     'onPointerUpCapture:__zoomPU,onPointerCancelCapture:__zoomPU,'
+     'children:[', 1],
+    # vars da vista + tamanho dos discos no half
+    [['style:{"--wlf-zoom-tx":`${__wlfZoomTx(e?.ball)}%`}'],
+     'style:{"--wlf-zoom-tx":`${__zoomView.l*100}%`,'
+     '"--wlf-zoom-k":__zoomView.k,"--wlf-zoom-l":__zoomView.l,'
+     '"--wlf-zoom-t":__zoomView.t,'
+     '"--wlf-disc-k":.909*(.85+.15*__zoomView.k/1.12),'
+     '"--wlf-puck":`${Math.max(20,Math.min(30,'
+     '28*Math.sqrt(1.12/__zoomView.k)))}px`,'
+     '"--wlf-opp":`${Math.max(14,Math.min(22,'
+     '20*Math.sqrt(1.12/__zoomView.k)))}px`}', 1],
+    # botoes +/- junto do Campo inteiro/indicadores
+    [['__zoomBtn,__zoomInds]})}const Dda='],
+     '__zoomBtn,__zoomBtns,__zoomInds]})}const Dda=', 1],
+]
+
+ZOOM33_CSS = r'''
+/* v33 frente-zoom: sem painel absoluto, sem transform no board.
+   Grid em fluxo (FUNCOES a direita), recorte por tamanho/posicao
+   do board a partir da vista {k,l,t} em cqw (pitch e container
+   size). Anexar DEPOIS de todo o CSS da v32. */
+@media (orientation:landscape) and (max-height:560px){
+  /* lista sai, board ocupa a esquerda, FUNCOES fica a direita */
+  .wlf-mobile .wlf-splan:has(>.wlf-splan__board.is-zoom){
+    grid-template-columns:minmax(0,1fr) 252px!important;
+  }
+  .wlf-mobile .wlf-splan:has(>.wlf-splan__board.is-zoom)
+    >.wlf-splan__list{display:none!important}
+  .wlf-mobile .wlf-splan:has(>.wlf-splan__board.is-zoom)
+    >.wlf-splan__board{grid-column:1}
+  .wlf-mobile .wlf-splan:has(>.wlf-splan__board.is-zoom)
+    >.wlf-splan__side{grid-column:2}
+  /* board volta ao fluxo: nada cobrindo lista/FUNCOES */
+  .wlf-mobile .wlf-splan__board.is-zoom{
+    position:relative;top:auto;bottom:auto;left:auto;right:auto;
+    z-index:auto;content-visibility:visible;contain-intrinsic-size:none;
+  }
+  .wlf-mobile .wlf-splan__pitch:has(>.wlf-splan__half.is-zoom){
+    touch-action:none;overscroll-behavior:contain;
+  }
+  /* janela do recorte: tamanho definido pelo pitch, sem %/cqh */
+  .wlf-mobile .wlf-splan__half.is-zoom{
+    position:absolute;inset:0;width:auto;height:auto;overflow:hidden;
+    content-visibility:visible;contain:none;
+  }
+  /* board maior que a janela, posicionado pela vista; fallback
+     112%/tx% (= area v31) se cqw nao existir */
+  .wlf-mobile .wlf-splan__half.is-zoom>.wlf-board{
+    transform:none;top:0;left:var(--wlf-zoom-tx,0%);width:112%;
+    left:calc(var(--wlf-zoom-l,0)*100cqw);
+    top:calc(var(--wlf-zoom-t,0)*100cqw);
+    width:calc(var(--wlf-zoom-k,1.12)*100cqw);
+    content-visibility:visible;contain:none;
+  }
+  /* chip do adversario sem scale: volta p/ dentro da janela */
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-splan__oppchip{
+    top:8px;transform:none;
+  }
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-splan__oppchip.is-left{
+    left:8px;
+  }
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-splan__oppchip.is-right{
+    right:8px;
+  }
+  /* zona da escora: so o translate original, sem scale */
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-splan__flicktag{
+    transform:translate(-50%,-130%);
+  }
+  /* discos legiveis sem crescer com o zoom */
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-puck{
+    width:var(--wlf-puck,28px);height:calc(var(--wlf-puck,28px) + 4px);
+  }
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-puck__face{
+    width:var(--wlf-puck,28px);height:var(--wlf-puck,28px);
+  }
+  .wlf-mobile .wlf-splan__half.is-zoom .wlf-splan__opp{
+    width:var(--wlf-opp,20px);height:var(--wlf-opp,20px);
+  }
+  /* botoes + / - acima do Campo inteiro */
+  .wlf-mobile .wlf-splan__zoomtog.is-zin,
+  .wlf-mobile .wlf-splan__zoomtog.is-zout{
+    bottom:52px;width:38px;height:38px;padding:0;
+    display:grid;place-items:center;font-size:18px;
+  }
+  .wlf-mobile .wlf-splan__zoomtog.is-zin{right:8px}
+  .wlf-mobile .wlf-splan__zoomtog.is-zout{right:52px}
+  .wlf-mobile .wlf-splan__zoomtog[aria-disabled="true"]{opacity:.45}
+}
+'''
+
+
+def aplicar(text):
+    for olds, new, want in ZOOM33_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+#!/usr/bin/env python3
+"""WLF v33 frente A — discos menores, sem fantasmas, chip fora da area.
+
+Base: main ja com v32 (ancoras conferidas 1x no main v32 reproduzido
+dos originais; ver auditoria.md). Integrar DEPOIS da v32:
+    MAIN_PATCHES = MAIN_PATCHES + DISCOS_PATCHES
+    MOBILE_CSS   = MOBILE_CSS + DISCOS_CSS      (CSS por ultimo: vence a v31)
+Sem formato de save novo; board.theirs salvo fica intacto (so nao renderiza
+no escanteio ofensivo). Nao mexe em zoom/pan (frente zoom), FUNCOES, escora.
+
+1) DISCOS (so paisagem baixa, shell mobile): a reducao v31 PEGOU na face
+   (30px; nucleo vermelho medido no print ~29px CSS), mas o disco VISUAL
+   e a arte .wlf-puck:before a 130% da largura => 39px campo inteiro,
+   40,8px no zoom (28 x 1,3 x 1,12). Agora puck 21px => arte 27,3px
+   visual campo inteiro, face/numero 21px/10px, nome 8px max 40px.
+   Alvo de toque preservado com padding de 5px no magnet (hit ~31px,
+   igual ao disco antigo) sem crescer o desenho; tag/selo reposicionados.
+
+   COMPENSACAO DE ZOOM (contrato com a frente zoom/pinca): todo tamanho
+   de disco/nome/selo/bola multiplica por var(--wlf-disc-k). k=1 campo
+   inteiro; k=0,909 no zoom atual (scale 1,12). Quem aplicar transform
+   scale(s) no board (pinca/botoes +-) deve setar inline, no mesmo
+   elemento do transform ou num ancestral do board (.wlf-splan__half /
+   .wlf-splan__pitch):
+       --wlf-disc-k: (0.85 + 0.15*s) / s
+   Assim o disco de tela cresce so 15% do zoom (legivel, nunca gigante):
+     s=1    face 21,0  arte 27,3  numero 10,0  nome 8,0   (campo inteiro)
+     s=1,12 face 21,4  arte 27,8  numero 10,2  nome 8,1   (area, atual)
+     s=1,5  face 22,6  arte 29,3  numero 10,8  nome 8,6
+     s=2    face 24,2  arte 31,4  numero 11,5  nome 9,2   (detalhe)
+     s=2,5  face 25,7  arte 33,4  numero 12,3  nome 9,8
+     s=3    face 27,3  arte 35,5  numero 13,0  nome 10,4  (maximo)
+   k por s: 1,5->0,717  2->0,575  2,5->0,490  3->0,433.
+   Sem setar k, o disco escala junto com o board (comportamento antigo).
+
+2) FANTASMAS: ocultar o adversario (men=[]) fazia o A5 voltar a renderizar
+   os bonequinhos cinza originais (board.theirs). Agora, havendo overlay
+   do escanteio ofensivo (__opp presente, ligado OU oculto), theirs nunca
+   renderiza: oculto = nada do adversario; mostrar = discos azuis.
+   Fora do escanteio ofensivo (__opp null) theirs segue como na v32.
+
+3) CHIP: sai de dentro do campo (ULa) e vai para o cabecalho do painel
+   do campo (RZn), na mesma faixa de PLANO/Familiaridade, como pilula
+   fina de 26px, texto curto ("Adversario - HxH" / "Adversario oculto";
+   detalhe completo no title). Toque liga/desliga igual. Vale tambem no
+   desktop (chip estatico no cabecalho, sem cobrir jogador).
+"""
+
+_CHIP_OLD = (
+    'children:[__opp&&m.jsxs("button",{type:"button",'
+    'className:`wlf-splan__oppchip is-${__opp.side}`,'
+    'title:"Adversário na área (estimativa do motor) — toque para '
+    'mostrar/ocultar",onPointerDown:ee=>ee.stopPropagation(),'
+    'onClick:()=>__opp.onToggle?.(),children:[__opp.hidden?'
+    '"ADVERSÁRIO oculto":`ADVERSÁRIO · ${__opp.label}`,'
+    'm.jsx("small",{children:__opp.hidden?"toque para mostrar":__opp.sub})]}),'
+    'm.jsxs("svg",{className:"wlf-draw__svg"'
+)
+_CHIP_NEW = 'children:[m.jsxs("svg",{className:"wlf-draw__svg"'
+
+_HEAD_OLD = (
+    'children:(()=>{const xe=r?.(A.id);return xe!==void 0?'
+    'm.jsxs(wt,{tone:xe>=.8?"plus":xe>=.5?"neutral":"warn",'
+    'label:`${w("splan.known")} ${Math.round(xe*100)}%`,'
+    'children:[w("splan.known")," ",Math.round(xe*100),"%"]}):null})()}),'
+    'm.jsx(ULa,'
+)
+_HEAD_NEW = (
+    'children:m.jsxs(m.Fragment,{children:[__opp&&m.jsx("button",'
+    '{type:"button",'
+    'className:`wlf-splan__oppchip is-head${__opp.hidden?" is-hidden":""}`,'
+    'title:`Adversário · ${__opp.label}'
+    '${__opp.sub?" — "+__opp.sub:""} · toque para '
+    '${__opp.hidden?"mostrar":"ocultar"}`,'
+    'onPointerDown:ee=>ee.stopPropagation(),'
+    'onClick:()=>__opp.onToggle?.(),'
+    'children:__opp.hidden?"Adversário oculto":'
+    '`Adversário · ${__opp.label==="HOMEM A HOMEM"?"H×H":__opp.label}`}),'
+    '(()=>{const xe=r?.(A.id);return xe!==void 0?'
+    'm.jsxs(wt,{tone:xe>=.8?"plus":xe>=.5?"neutral":"warn",'
+    'label:`${w("splan.known")} ${Math.round(xe*100)}%`,'
+    'children:[w("splan.known")," ",Math.round(xe*100),"%"]}):null})()]} )}),'
+    'm.jsx(ULa,'
+)
+
+DISCOS_PATCHES = [
+    # 3) chip fora do campo: remove do ULa
+    [[_CHIP_OLD], _CHIP_NEW, 1],
+    # 3) chip no cabecalho do painel, ao lado de Familiaridade
+    [[_HEAD_OLD], _HEAD_NEW, 1],
+    # 2) oculto sem fantasmas: theirs suprimido sempre que ha overlay
+    [['(__opp?.men?.length?[]:e.theirs)?.map((ee,te)=>{const ge=j(te);'],
+     '(__opp?[]:e.theirs)?.map((ee,te)=>{const ge=j(te);', 1],
+]
+
+DISCOS_CSS = r'''
+/* v33 frente A: discos de verdade menores + chip no cabecalho.
+   Visual do disco = arte :before a 130% do puck (main.css). Puck 21px
+   => 27,3px visual campo inteiro (v31: 30px => 39px). Todo tamanho
+   multiplica por --wlf-disc-k (compensacao de zoom; ver patches.py):
+   k=1 campo inteiro, k=.909 no zoom atual scale(1.12); pinca/botoes
+   setam k=(.85+.15*s)/s inline no half/pitch. Seletores com 4 classes
+   + CSS por ultimo vencem as regras v31 (inclusive .is-zoom). */
+.wlf-splan__oppchip.is-head{
+  position:static;display:inline-flex;align-items:center;gap:6px;
+  flex:none;height:26px;min-height:26px;max-width:none;
+  padding:0 9px;border-radius:999px;white-space:nowrap;
+  font:800 10px/1 var(--font-sans);
+}
+.wlf-splan__oppchip.is-head:before{
+  content:"";width:7px;height:7px;border-radius:50%;flex:none;
+  background:#3b82f6;box-shadow:0 0 0 1.5px #dbeafe;
+}
+.wlf-splan__oppchip.is-head.is-hidden{
+  opacity:.75;border-style:dashed;
+}
+.wlf-splan__oppchip.is-head.is-hidden:before{
+  background:#64748b;box-shadow:0 0 0 1.5px #94a3b8;
+}
+@media (orientation:landscape) and (max-height:560px){
+  /* faixa do cabecalho numa linha so: nota encolhe com reticencias */
+  .wlf-mobile .wlf-splan__board>.wlf-sechead{flex-wrap:nowrap}
+  .wlf-mobile .wlf-splan__board>.wlf-sechead>.wlf-sechead__note{
+    min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  /* com chip na faixa, a nota (repetida na lista de planos) cede o lugar */
+  .wlf-mobile .wlf-splan__board>.wlf-sechead:has(.wlf-splan__oppchip)>.wlf-sechead__note{
+    display:none;
+  }
+  .wlf-mobile .wlf-splan__board>.wlf-sechead>:is(h2,.wlf-badge){flex:none}
+
+  .wlf-mobile .wlf-splan__half{--wlf-disc-k:1}
+  .wlf-mobile .wlf-splan__half.is-zoom{--wlf-disc-k:.909}
+
+  /* alvo de toque sem crescer o desenho: padding no magnet */
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half :is(.wlf-splan__ours,.wlf-splan__theirs){
+    padding:calc(5px*var(--wlf-disc-k,1));
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-puck{
+    width:calc(21px*var(--wlf-disc-k,1));
+    height:calc(24px*var(--wlf-disc-k,1));
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-puck__face{
+    width:calc(21px*var(--wlf-disc-k,1));
+    height:calc(21px*var(--wlf-disc-k,1));
+    font-size:calc(10px*var(--wlf-disc-k,1));
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__tag{
+    top:calc(100% - 4px*var(--wlf-disc-k,1));
+    font-size:calc(8px*var(--wlf-disc-k,1));
+    max-width:calc(40px*var(--wlf-disc-k,1));
+    padding:0 calc(3px*var(--wlf-disc-k,1));
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__role{
+    right:0;top:0;
+    min-width:calc(13px*var(--wlf-disc-k,1));
+    height:calc(13px*var(--wlf-disc-k,1));
+    padding:0 calc(2px*var(--wlf-disc-k,1));
+    font-size:calc(7.5px*var(--wlf-disc-k,1));
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__ours.is-carrier:after{
+    inset:calc(2px*var(--wlf-disc-k,1));
+  }
+  /* adversario azul proporcional (18px campo inteiro) */
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__opp{
+    width:calc(18px*var(--wlf-disc-k,1));
+    height:calc(18px*var(--wlf-disc-k,1));
+    font-size:calc(9.5px*var(--wlf-disc-k,1));
+    border-width:calc(1.5px*var(--wlf-disc-k,1));
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__opp:is(.is-short,.is-outlet){
+    width:calc(16px*var(--wlf-disc-k,1));
+    height:calc(16px*var(--wlf-disc-k,1));
+    font-size:calc(9px*var(--wlf-disc-k,1));
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__oppbadge{
+    right:calc(-6px*var(--wlf-disc-k,1));
+    top:calc(-6px*var(--wlf-disc-k,1));
+    min-width:calc(13px*var(--wlf-disc-k,1));
+    height:calc(13px*var(--wlf-disc-k,1));
+    font-size:calc(8px*var(--wlf-disc-k,1));
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__opptag{
+    top:calc(100% + 1px*var(--wlf-disc-k,1));
+    font-size:calc(8px*var(--wlf-disc-k,1));
+    padding:calc(1px*var(--wlf-disc-k,1)) calc(3px*var(--wlf-disc-k,1));
+  }
+  /* bola e rotulo da escora acompanham a mesma compensacao */
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-draw__ball{
+    width:calc(14px*var(--wlf-disc-k,1));
+    height:calc(14px*var(--wlf-disc-k,1));
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__flicktag{
+    transform:translate(-50%,-130%) scale(var(--wlf-disc-k,1));
+  }
+}
+'''
+
+
+def aplicar(text):
+    for olds, new, want in DISCOS_PATCHES:
+        if text.count(new) == want and all(text.count(o) == 0 for o in olds):
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+MAIN_PATCHES = MAIN_PATCHES + ZOOM33_PATCHES + DISCOS_PATCHES
+MOBILE_CSS = MOBILE_CSS + ZOOM33_CSS + DISCOS_CSS
+
 def patch_main(path):
     text = open(path, encoding='utf-8').read()
     for idx, (olds, new, want) in enumerate(MAIN_PATCHES):
@@ -2556,7 +3026,7 @@ def patch_main(path):
 #
 # Opcional, recomendado: embutir o marcador exato da build no main,
 # somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
-#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v32*/function hb(e,a=!1){", 1]]
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v33*/function hb(e,a=!1){", 1]]
 # (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
 # aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
 
@@ -2599,7 +3069,7 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v32";
+const WLF_BUILD = "v33";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
@@ -2835,7 +3305,7 @@ def patch_entrada_v29(text):
 V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
 
 V29_MAIN_PATCHES = [
-  [["function hb(e,a=!1){"], "/*WLF_BUILD_v32*/function hb(e,a=!1){", 1],
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v33*/function hb(e,a=!1){", 1],
   [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
   [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
     "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
