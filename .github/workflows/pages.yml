@@ -25,6 +25,30 @@ jobs:
           unzip -q pages-package.zip -d _site
           cp -R game-package _site/game-package
           python3 tools/patch-ios-save.py _site/assets/main-*.js _site/entrada.js
+          python3 tools/patch-ios-memory.py _site
+          node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            import fs from "node:fs";
+            import os from "node:os";
+            import path from "node:path";
+            const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wlf-chk-"));
+            const checks = [
+              ["_site/face-bundles-sw.js", false],
+              ["_site/entrada.js", true],
+              ["_site/private-loader.js", true],
+              ["_site/assets/mobile-artwork.mjs", true],
+              ["_site/assets/stage-DzRMlpzf.js", true],
+              ...fs.readdirSync("_site/assets").filter(f => /^main-.*\.js$/.test(f)).map(f => ["_site/assets/" + f, true]),
+            ];
+            for (const [f, isEsm] of checks) {
+              if (!fs.existsSync(f)) continue;
+              const target = isEsm && !f.endsWith(".mjs") ? path.join(tmp, path.basename(f) + ".mjs") : f;
+              if (target !== f) fs.copyFileSync(f, target);
+              execFileSync("node", ["--check", target], { stdio: "inherit" });
+              console.log("syntax ok:", f);
+            }
+            fs.rmSync(tmp, { recursive: true, force: true });
+          '
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
