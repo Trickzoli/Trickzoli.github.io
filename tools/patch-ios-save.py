@@ -4038,7 +4038,7 @@ def patch_main(path):
 #
 # Opcional, recomendado: embutir o marcador exato da build no main,
 # somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
-#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v37*/function hb(e,a=!1){", 1]]
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v38*/function hb(e,a=!1){", 1]]
 # (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
 # aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
 
@@ -4081,11 +4081,13 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v37";
+const WLF_BUILD = "v38";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
   "/mobile.css",
+  "/assets/stagePlan-Csjhm8y9.js",
+  "/assets/stage-DzRMlpzf.js",
   "/assets/main-QO8AsoDG.js", // por ultimo: e ele que carrega o marcador
 ];
 const WLF_HEAL_FAIL_THROTTLE_MS = 60 * 60 * 1000;
@@ -4317,7 +4319,7 @@ def patch_entrada_v29(text):
 V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
 
 V29_MAIN_PATCHES = [
-  [["function hb(e,a=!1){"], "/*WLF_BUILD_v37*/function hb(e,a=!1){", 1],
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v38*/function hb(e,a=!1){", 1],
   [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
   [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
     "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
@@ -4945,6 +4947,593 @@ def patch_main(path):
     if n:
         open(path, 'w', encoding='utf-8').write(text)
         print(f'{path}: rajada de modulepreload cortada em {n} listas')
+
+# ---- v38: memoria da partida ----
+#!/usr/bin/env python3
+"""WLF v38 frente MEMORIA DA PARTIDA — patches importaveis/testaveis.
+
+Base: main v37 (fix-v37/patch-ios-save.py sobre os originais).
+NAO edita fix-v37. O integrador soma MEMORIA_MAIN_PATCHES ao
+MAIN_PATCHES (formato v37: ([olds...], new, want)) DEPOIS das camadas
+v37 e chama patch_assets(main_path) no fim de patch_main.
+
+Duas camadas, ambas so-mobile (desktop = caminho original):
+
+A) MAIN (entrega garantida: main ja e curado pela auto-cura v29)
+   1. qualidade padrao mobile high->medium (tier do proprio jogo:
+      shadow 2048->1024, ceu 8k->4k, handAtlas 2048->1024,
+      flare off, particulas .75, anisotropia 8). Escolha explicita
+      do dono (qualitySet) continua valendo no settings.
+   2. bur() (DPR exportado p/ chunks) teto 1.5 no mobile mesmo se
+      high escolhido: ratioFor do Stage ia a 3.0 no iPhone 13.
+   3. _ur.high mobile: dprCap 4->1.5, groundScreens 1000->2.25
+      (textura do gramado/ground picture: teto ~8Mpx -> ~1,7Mpx).
+   4. evict ganha 2 lacunas reais: modArchiveCache (JSON de
+      historico parseado, recarrega sob demanda) e indice de faces
+      zG/DUn (Map reconstruido sob demanda; foto do mod resolve
+      antes via yh("faces")). Mod volta ao sair: nada e apagado do
+      pacote, so cache em RAM.
+   5. audio decodificado entra no evict (trim p/ <=4 buffers;
+      teto atual 16 buffers/24MiB nunca era limpo no evict).
+
+B) ASSETS extras (stagePlan/stage no mesmo dir do main) — cinto e
+   suspensorio p/ high escolhido + post que o medium nao corta:
+   6. stagePlan Ol(): mobile high->medium efetivo na cena.
+   7. stage post: floatScene off no mobile (RT RGBA16F->RGBA8),
+      MSAA samples teto 2 (medium a DPR1.5 alocava 4 samples
+      float+depth), handAtlas/skyCap teto mobile.
+   RISCO DE ENTREGA: o SW serve /assets/* force-cache e a auto-cura
+   v29 so cura main/index/mobile.css. Chunk patchado com o mesmo
+   nome hasheado NAO chega a quem ja tem cache, a menos que o
+   integrador some as URLs devolvidas por patch_assets() a
+   WLF_HEAL_URLS do entrada (e suba WLF_BUILD). Instalacao nova
+   recebe direto. A camada A sozinha ja corta o grosso.
+
+Nada aqui toca save, atributos, RNG ou formato. Crowd nao e cortado
+(120B/pessoa instanciada; cortar = arquibancada vazia visivel).
+"""
+import pathlib
+
+# Criterio mobile dentro dos chunks (sem bT la): coarse + lado menor
+# <=560 (iPhone paisagem 844x390; em pe 390x844 tambem entra).
+MOBILE_JS = ('(typeof matchMedia<"u"&&matchMedia("(pointer: coarse)")'
+             '.matches&&Math.min(innerWidth,innerHeight)<=560)')
+
+# ---------------------------------------------------------------- main
+# (nome, [olds alternativos], new) — olds v37 primeiro, original depois
+MAIN_NAMED = [
+    ("qualidade-padrao-medium-mobile",
+     ['Gj={quality:"high",roof:"solid",fps:"auto"}'],
+     'Gj={quality:bT()?"medium":"high",roof:"solid",fps:"auto"}'),
+    ("aqn-high-gravado-sem-escolha-vira-medium",
+     ['a=TOa.includes(e?.quality)&&!(bT()&&e.quality==="low"'
+      '&&e.qualitySet!==!0)?e.quality:Gj.quality',
+      'a=TOa.includes(e?.quality)?e.quality:Gj.quality'],
+     'a=TOa.includes(e?.quality)&&!(bT()&&e.quality==="low"'
+     '&&e.qualitySet!==!0)&&!(bT()&&e.quality==="high"'
+     '&&e.qualitySet!==!0)?e.quality:Gj.quality'),
+    ("bur-dpr-teto-1.5-mobile",
+     ['function bur(){return sTe??(typeof window<"u"'
+      '&&window.devicePixelRatio||1)}'],
+     'function bur(){const e=sTe??(typeof window<"u"'
+     '&&window.devicePixelRatio||1);return bT()?Math.min(e,1.5):e}'),
+    ("ur-high-dprcap-groundscreens-mobile",
+     ['high:{dprCap:4,frameMs:1e3/60,groundScreens:1e3}'],
+     'high:{dprCap:bT()?1.5:4,frameMs:1e3/60,'
+     'groundScreens:bT()?2.25:1e3}'),
+    ("evict-modarchive-faces",
+     ['return __wlfX.freePacks(this),'
+      '__wlfX.maybeRetier(this.state,this.placeholder),H9n(),!0}',
+      'for(let t=0;t<Eue.length;t++)try{Eue[t]()}catch{}'
+      'return H9n(),!0}'],
+     None),  # new montado abaixo (depende do old casado)
+    ("audio-decoded-no-evict",
+     ['const u1=new Sar;'],
+     'const u1=new Sar;V8(()=>{try{if(bT()){'
+     'while(u1.decoded.size>4){const k=u1.decoded.keys().next().value;'
+     'if(k===void 0)break;u1.decoded.delete(k),u1.cache.delete(k)}'
+     '}}catch{}});'),
+]
+
+_EVICT_EXTRA = ('try{this.modArchiveCache?.clear()}catch{}'
+                'try{bT()&&(zG=null,DUn=null)}catch{}')
+MAIN_NAMED[4] = (
+    MAIN_NAMED[4][0], MAIN_NAMED[4][1],
+    _EVICT_EXTRA + 'return __wlfX.freePacks(this),'
+    '__wlfX.maybeRetier(this.state,this.placeholder),H9n(),!0}')
+# old original tem cauda diferente; apply_main trata via alternativa:
+_EVICT_OLD_ORIG = MAIN_NAMED[4][1][1]
+_EVICT_NEW_ORIG = ('for(let t=0;t<Eue.length;t++)try{Eue[t]()}catch{}'
+                   + _EVICT_EXTRA + 'return H9n(),!0}')
+
+# Formato v37 p/ somar ao MAIN_PATCHES (so a forma pos-v37 do evict;
+# o integrador aplica sobre o main ja v37).
+MEMORIA_MAIN_PATCHES = [
+    ([olds[0]] if nome != "evict-modarchive-faces" else [olds[0]],
+     new, 1)
+    for nome, olds, new in MAIN_NAMED
+]
+# aqn: aceita tambem a forma original como old alternativo
+MEMORIA_MAIN_PATCHES[1] = (list(MAIN_NAMED[1][1]),
+                           MAIN_NAMED[1][2], 1)
+
+
+def _apply_named(text, named, rotulo):
+    for nome, olds, new in named:
+        if new in text:
+            if text.count(new) != 1:
+                raise SystemExit(f"{rotulo}/{nome}: new ocorre "
+                                 f"{text.count(new)}x")
+            continue
+        found = [o for o in olds if text.count(o) == 1]
+        if len(found) != 1:
+            raise SystemExit(
+                f"{rotulo}/{nome}: esperado 1x, achou "
+                f"{[text.count(o) for o in olds]}")
+        text = text.replace(found[0], new)
+    return text
+
+
+def apply_main(text):
+    """Aplica a camada A sobre main v37 ou original. Idempotente."""
+    if _EVICT_OLD_ORIG in text or _EVICT_NEW_ORIG in text:
+        # main original (sem v37): cauda do evict e outra
+        text = text.replace(_EVICT_OLD_ORIG, _EVICT_NEW_ORIG)
+        named = [p for p in MAIN_NAMED
+                 if p[0] != "evict-modarchive-faces"]
+        return _apply_named(text, named, "main-orig")
+    return _apply_named(text, MAIN_NAMED, "main")
+
+
+# -------------------------------------------------------------- assets
+STAGEPLAN_NAMED = [
+    ("ol-mobile-high-vira-medium",
+     ['function Ol(n,t,e=!0){const a=!e&&t,s=a?"low":n.quality,'
+      'o=vn[s]??vn.high;'],
+     'function Ol(n,t,e=!0){const a=!e&&t,s=a?"low":'
+     f'{MOBILE_JS}&&n.quality==="high"?"medium":n.quality,'
+     'o=vn[s]??vn.high;'),
+]
+
+STAGE_NAMED = [
+    ("post-floatscene-off-mobile",
+     ['this.floatScene=t.floatScene??!0'],
+     f'this.floatScene=(t.floatScene??!0)&&!{MOBILE_JS}'),
+    ("post-msaa-teto-2-mobile",
+     ['p=m?0:d>=1.75?Math.min(2,u):u'],
+     f'p=m?0:{MOBILE_JS}?Math.min(2,u):d>=1.75?Math.min(2,u):u'),
+    ("handatlas-teto-1024-mobile",
+     ['handAtlasSize:s?64:f.quality==="high"?2048:1024'],
+     f'handAtlasSize:s?64:f.quality==="high"&&!{MOBILE_JS}'
+     '?2048:1024'),
+    ("skycap-teto-4k-mobile",
+     ['this.ground.skyLayer.skyCap=s?"2k":f.quality==="high"'
+      '?"8k":f.quality==="medium"?"4k":"2k"'],
+     'this.ground.skyLayer.skyCap=s?"2k":f.quality==="high"'
+     f'&&!{MOBILE_JS}?"8k":f.quality==="low"?"2k":"4k"'),
+]
+
+ASSET_PATCHES = {
+    "stagePlan-*.js": STAGEPLAN_NAMED,
+    "stage-*.js": STAGE_NAMED,
+}
+
+
+def apply_stageplan(text):
+    return _apply_named(text, STAGEPLAN_NAMED, "stagePlan")
+
+
+def apply_stage(text):
+    return _apply_named(text, STAGE_NAMED, "stage")
+
+
+def patch_assets(main_path, strict=True):
+    """Patcha chunks de cena ao lado do main (_site/assets/main-*.js).
+
+    O workflow chama `patch-ios-save.py _site/assets/main-*.js
+    _site/entrada.js`; o dir dos assets e o dir do main. Nomes sao
+    prefixo estavel + hash Vite (stage-DzRMlpzf.js etc. conferem com
+    o mapDeps do main atual). Devolve dict com arquivos patchados e
+    `heal_urls`: URLs /assets/... que o integrador DEVE somar a
+    WLF_HEAL_URLS do entrada, senao o force-cache do SW serve o
+    chunk antigo a quem ja jogou. strict=True: chunk ausente ou
+    ancora ausente = SystemExit (deploy falha alto, nao silencioso).
+    Idempotente por arquivo.
+    """
+    main_path = pathlib.Path(main_path)
+    assets_dir = main_path.parent
+    resultado = {"patched": [], "heal_urls": [], "skipped": []}
+    for padrao, named in ASSET_PATCHES.items():
+        arquivos = sorted(assets_dir.glob(padrao))
+        if not arquivos:
+            if strict:
+                raise SystemExit(
+                    f"patch_assets: nenhum {padrao} em {assets_dir}")
+            resultado["skipped"].append(padrao)
+            continue
+        for arq in arquivos:
+            text = arq.read_text(encoding="utf-8")
+            novo = _apply_named(text, named, arq.name)
+            if novo != text:
+                arq.write_text(novo, encoding="utf-8")
+            resultado["patched"].append(str(arq))
+            resultado["heal_urls"].append(f"/assets/{arq.name}")
+    return resultado
+
+
+
+# ---- v38: layout pre-jogo/menu ----
+#!/usr/bin/env python3
+"""WLF v38 frente LAYOUT — pre-jogo (.wlf-entry.is-hub) + menu inicial
+(.wlf-main-menu) em paisagem baixa (iPhone 13, 844x390).
+
+Sintoma (video v37 do Patrick): pre-jogo roxo cortado na horizontal —
+discos gigantes com o numero do capitao ('21') cortados nas laterais,
+campinhos dos dois times com nomes sobrepostos/cortados, coluna central
+de botoes roxos alta demais, CONFIRMAR amarelo cortado embaixo (so o
+topo), SIMULACAO RAPIDA/VOLTAR cortados. Menu inicial: botoes da
+esquerda ok, parte inferior/decorativo cortado. Classificacao ok.
+
+Diagnostico (seletores reais, main.orig.js/main.orig.css + mobile.css
+gerado pela v37; detalhe no README.md desta frente):
+  - O hub e .wlf-entry.is-hub > .wlf-entry__stage >
+    .wlf-entry__scene.wlf-entry__hub > .wlf-entry__versus2 (grade
+    1fr/minmax(160px,auto)/1fr; linhas: escudos+competicao, nome
+    .wlf-entry__xiname, formacao .wlf-entry__shape2, e na linha 4 os
+    campinhos .wlf-entry__field dos dois .wlf-entry__xi e a coluna
+    .wlf-entry__mid). Largura do versus2 hoje:
+    min(100%,1240px,100vw - 1.3*--puck-w) = 611px em 844 (reserva
+    espaco pros discos), coluna central 244px, campinhos de 167px.
+  - Discos: .wlf-entry__bigpuck (fixed, top:64%, translate negativo
+    -0.18*--puck-w a esquerda e +0.32*--puck-w a direita) com canvas
+    .wlf-portrait de f=max(140,min(22vw,46vh,400))=179px em 844x390:
+    cortam 32px a esquerda e 57px a direita por construcao.
+  - .wlf-entry__mid empilha ate 10 botoes .wlf-entry__pbtn numa coluna
+    so (uniforme, elenco, analise, instrucoes, prelecao, adversario,
+    classificacao, .wlf-entry__go=CONFIRMAR, simulacao, voltar):
+    10x44 + 9x8 de gap + 16 de margem do go = 528px numa linha de
+    grade cuja altura util total e 374px; .wlf-entry tem
+    overflow:hidden e o hub centraliza -> corta em cima e embaixo,
+    CONFIRMAR (8o) aparece so pelo topo. O mobile.css v37 so tocava
+    .wlf-entry{padding}, .wlf-entry__sheet e .wlf-entry__pbtn
+    (min-height 44) — nada do hub.
+  - Nomes do campinho: .wlf-entry__stand > .wlf-puck (38x42, scale .8;
+    .66 no container <=320px) + .wlf-entry__nm (fs-small, nowrap, sem
+    max-width). Campinho de 167px: 4 defensores a ~43px um do outro,
+    rotulo de sobrenome a 12,5px passa de 60px -> sobrepoe/corta.
+  - Menu inicial: o mobile.css v37 ja encolhia, mas a coluna esquerda
+    soma ~348px (header 51 + 5 itens de 42,9 + community 36 + gaps)
+    em 370px uteis (359 com safe-area inferior de 21): qualquer item
+    a mais (sair), wrap da community ou sub rotulo estoura e o rodape
+    (community/.wlf-mm-ver/cartao) fica cortado; a coluna rola
+    (overflow:auto) sem sinalizar.
+
+Correcao (CSS puro, aditivo, SO no gate mobile existente
+@media (orientation:landscape) and (max-height:560px) and
+(max-width:1200px); desktop intacto, nenhum JS, nenhum patch no main):
+  1. Hub ocupa a tela: .wlf-entry padding 6px, versus2 largura 100%,
+     grade minmax(0,1fr) clamp(272px,36vw,308px) minmax(0,1fr),
+     linhas auto/auto/auto/minmax(0,1fr), gaps 4/10. Linha 1 compacta
+     (escudo 40, competicao em linha, logo <=26, quando 11px), nome
+     17px numa linha com ellipsis, formacao 18px. Sobra ~290px de
+     altura pra linha dos campinhos/botoes em 390.
+  2. Botoes centrais em 2 colunas (grid-auto-flow:dense): pares
+     uniforme|elenco, analise|instrucoes, prelecao|adversario,
+     classificacao|simulacao (dense preenche), CONFIRMAR
+     (.wlf-entry__go) em largura total com 44px, voltar na ultima
+     linha: 6 linhas x 39 + gaps = 269px <= 290, tudo visivel sem
+     rolar. Rotulo pode quebrar em 2 linhas (11,5px) em vez de
+     ellipsis: "INSTRUCOES AO ADVERSARIO" inteiro. Variantes com
+     menos botoes (jovem/retomada/sem tabela) so ocupam menos linhas.
+  3. Campinhos maiores e legiveis: coluna lateral ~252px em 844
+     (~215 com safe-area de 47 dos dois lados), campo limitado pela
+     altura (width min(100%,(100dvh-100px)*.9), aspect 1/.9 original).
+     Rotulo .wlf-entry__nm em cqw do proprio campo (container-type
+     ja existe no original): fonte clamp(9px,4.4cqw,11,5px),
+     max-width 25cqw com ellipsis — menor que o espacamento entre
+     defensores (~26% da largura), sem sobrepor. Puck scale .55.
+  4. Discos inteiros dentro da tela: .wlf-entry__bigpuck vira
+     decoracao de canto superior (top 6, left/right respeitando
+     safe-area, translate zerado, canvas clamp(72px,24dvh,104px)
+     = 94px em 390, opacidade .55, atras do versus2). O disco do
+     nosso time continua botao de uniforme: versus2 ganha
+     pointer-events:none com botoes/links reativados, entao o toque
+     na area transparente do canto alcanca o disco (e o botao
+     UNIFORME da coluna continua existindo de qualquer forma).
+  5. Menu inicial cabe sem rolar: header 40 (logo 40, nome 18),
+     itens clamp(36px,10dvh,40px)=39px gap 5, community numa linha
+     so (nowrap, botoes 32px, encolhem com ellipsis), coluna gap 8:
+     5 itens = 316px, 6 itens = 355px <= 359 uteis. Cartao direito
+     compacto (~243px) com rolagem interna mantida como rede de
+     seguranca; .wlf-mm-ver acima da safe-area; backdrop em 100dvh.
+  6. Nada muda nas camadas do hub (uniforme/elenco/analise/tabela):
+     o aperto de botao e escopado em .wlf-entry__mid; classificacao
+     (ok no video) nao e tocada.
+
+Limites honestos: sem iPhone aqui — contas de px e simulacao da grade
+em teste-layout.py provam caber em 844x390 (com e sem safe-area de
+47/21), mas so o aparelho confirma. Alvo de toque dos botoes
+secundarios cai pra ~40px (era 44 e nao cabia: 10 botoes); CONFIRMAR
+fica 44. Nome muito longo no campinho vira ellipsis dentro dos 25cqw
+(sobrenome, como o jogo ja mostra via yr()).
+
+Integracao (quem monta a v38): bloco CSS aditivo no FIM do
+MOBILE_CSS, depois de todas as somas existentes (depois da linha
+`MOBILE_CSS = MOBILE_CSS + V29_CSS + V29_RENDER_CSS + V29B_CSS` do
+patch v37, ou seja, por ultimo pra vencer as regras de
+.wlf-entry__pbtn/.wlf-main-menu__item das camadas anteriores):
+
+    from frente_layout.patches import LAYOUT_CSS  # ou importlib
+    MOBILE_CSS = MOBILE_CSS + LAYOUT_CSS
+
+Equivalente sobre o mobile.css ja gerado: aplicar(texto) abaixo
+(idempotente pelo marcador). Nao editar fix-v37.
+"""
+
+MARCADOR = "/* WLF v38 frente LAYOUT"
+
+LAYOUT_CSS = r"""
+/* WLF v38 frente LAYOUT — pre-jogo + menu inicial em paisagem baixa.
+   Aditivo no fim do mobile.css; so no gate mobile existente
+   (landscape, altura <=560, largura <=1200): desktop intacto.
+   Contas 844x390 em fix-v38/frente-layout/teste-layout.py. */
+@media (orientation:landscape) and (max-height:560px) and (max-width:1200px){
+ /* ---------- pre-jogo (.wlf-entry.is-hub) ---------- */
+ .wlf-entry{padding:6px max(10px,env(safe-area-inset-right))
+   max(6px,env(safe-area-inset-bottom))
+   max(10px,env(safe-area-inset-left))!important}
+ .wlf-entry__hub{height:100%;min-height:0;gap:0!important;
+   align-content:stretch!important;place-items:stretch center}
+ .wlf-entry__versus2{
+   width:100%!important;height:100%;min-height:0;
+   grid-template-columns:minmax(0,1fr) clamp(272px,36vw,308px) minmax(0,1fr)!important;
+   grid-template-rows:auto auto auto minmax(0,1fr);
+   column-gap:10px!important;row-gap:4px!important;
+   align-items:center;pointer-events:none}
+ .wlf-entry__versus2 :is(button,a,[role="button"]){pointer-events:auto}
+ /* linha 1: escudos + competicao compactos (~40px) */
+ .wlf-entry__crest .wlf-crestbox{--crest:40px!important}
+ .wlf-entry__crest :is(img,svg){max-width:40px;max-height:40px}
+ .wlf-entry__comp{display:flex!important;flex-direction:row;
+   align-items:center;justify-content:center;gap:8px!important;
+   min-width:0;max-width:100%}
+ .wlf-entry__complogo{flex:none}
+ .wlf-entry__complogo>*{max-height:26px!important;width:auto!important}
+ .wlf-entry__when{max-width:170px!important;font-size:11px!important;
+   line-height:1.2;text-align:left}
+ /* linhas 2-3: nome do clube numa linha, formacao fina */
+ .wlf-entry__xiname{font-size:17px!important;line-height:1.05;
+   -webkit-line-clamp:1!important;white-space:nowrap;
+   text-overflow:ellipsis;max-width:100%}
+ .wlf-entry__shape2{font-size:11px!important;line-height:18px;
+   padding:0 10px!important}
+ /* campinhos: maiores, limitados pela altura; nomes em cqw do campo */
+ .wlf-entry__xi>.wlf-entry__field{
+   width:min(100%,calc((100dvh - 100px)*.9))!important;
+   justify-self:center;align-self:center}
+ .wlf-entry__stand .wlf-puck{scale:.55!important;margin:-6px 0!important}
+ .wlf-entry__nm{display:block!important;max-width:25cqw;
+   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+   text-align:center;padding:1px 4px!important;
+   font-size:clamp(9px,4.4cqw,11.5px)!important;line-height:1.25}
+ /* coluna central: 2 colunas, CONFIRMAR em largura total.
+    10 botoes -> 6 linhas (dense preenche ao lado da classificacao) */
+ .wlf-entry__mid{
+   width:100%!important;align-self:center;
+   grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+   grid-auto-flow:dense;gap:6px!important}
+ .wlf-entry__mid>.wlf-entry__pbtn{
+   height:clamp(36px,10dvh,42px)!important;
+   min-height:36px!important;padding-inline:8px!important;
+   font-size:11.5px!important;letter-spacing:.02em;
+   white-space:normal;line-height:1.1;text-align:center}
+ .wlf-entry__mid>.wlf-entry__pbtn>span{min-width:0}
+ .wlf-entry__mid>.wlf-entry__kitbtn{white-space:nowrap}
+ .wlf-entry__mid>.wlf-entry__go{grid-column:1/-1;margin-top:0!important}
+ .wlf-entry__mid>.wlf-entry__go .wlf-entry__pbtn{
+   width:100%;height:44px!important;min-height:44px!important;
+   font-size:14px!important;white-space:nowrap}
+ /* discos do capitao: inteiros, nos cantos superiores, atras do hub */
+ .wlf-entry__bigpuck{
+   top:6px!important;left:max(10px,env(safe-area-inset-left))!important;
+   translate:0 0!important;opacity:.55}
+ .wlf-entry__bigpuck.is-theirs{
+   left:auto!important;right:max(10px,env(safe-area-inset-right))!important;
+   translate:0 0!important}
+ .wlf-entry__bigpuck:before{inset:-8%!important}
+ .wlf-entry__bigpuck-turn .wlf-portrait{
+   width:clamp(72px,24dvh,104px)!important;
+   height:clamp(72px,24dvh,104px)!important}
+ /* ---------- menu inicial (.wlf-main-menu) ---------- */
+ .wlf-mm-backdrop{height:100dvh!important}
+ .wlf-main-menu__col{gap:8px!important;justify-content:center!important;
+   overflow:hidden!important}
+ .wlf-main-menu__header{gap:8px!important;flex:none}
+ .wlf-main-menu__logo{height:40px!important}
+ .wlf-main-menu__name{font-size:18px!important;line-height:.95}
+ .wlf-main-menu__nav{gap:5px!important;flex:none;overflow:visible!important}
+ .wlf-main-menu__item{
+   height:clamp(36px,10dvh,40px)!important;min-height:36px!important;
+   padding-inline:14px!important;font-size:14px!important}
+ .wlf-main-menu__item.has-sub{height:auto!important;
+   min-height:clamp(36px,10dvh,40px)!important;padding-block:4px!important}
+ .wlf-main-menu__sub{font-size:11px!important;line-height:1.2}
+ .wlf-mm-community{flex:none;flex-wrap:nowrap!important;gap:4px!important;
+   max-width:100%}
+ .wlf-mm-community button{
+   height:32px!important;min-height:32px!important;font-size:11.5px!important;
+   padding-inline:8px!important;min-width:0;flex:0 1 auto;
+   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .wlf-mm-card{max-height:calc(100dvh - 16px)!important}
+ .wlf-mm-card__band{padding:8px 12px!important}
+ .wlf-mm-card__body{padding:10px 12px!important}
+ .wlf-mm-card__side{gap:4px!important;font-size:14px!important}
+ .wlf-mm-card__side .wlf-crestbox{--crest:44px!important}
+ .wlf-mm-card__side :is(img,svg){max-width:44px;max-height:44px}
+ .wlf-mm-card__meta{margin-top:8px!important;gap:4px!important;
+   font-size:12px!important}
+ .wlf-mm-card__go{height:44px!important;margin:10px 12px 12px!important;
+   width:calc(100% - 24px)!important}
+ .wlf-mm-welcome{padding-top:6px!important;padding-bottom:6px!important}
+ .wlf-mm-welcome__trophy{height:84px!important;max-height:22dvh}
+ .wlf-mm-ver{bottom:calc(4px + env(safe-area-inset-bottom))!important;
+   right:max(10px,env(safe-area-inset-right))!important}
+}
+"""
+
+
+def aplicar(css_text):
+    """Anexa LAYOUT_CSS ao mobile.css gerado (idempotente)."""
+    if MARCADOR in css_text:
+        return css_text
+    return css_text + LAYOUT_CSS
+
+# ---- v38: caixa de entrada ----
+#!/usr/bin/env python3
+"""WLF v38 frente-entrada — Caixa de entrada: sobreposicao na troca.
+
+Sintoma (Patrick, video v37 ~14-15s, iPhone 13 paisagem 844x390):
+ao navegar entre mensagens da Caixa de entrada, dois cabecalhos/
+corpos aparecem sobrepostos, texto embaralhado por ~1s. Nao e
+prioridade; suavizar.
+
+Onde a tela mora (conferido no main.orig.js v37):
+  - A Caixa de entrada e a aba "inbox" do OfficePage
+    (R.kind=="OFFICE", tab=="inbox", componente _nr lazy do chunk
+    OfficePage-CDbKEN-N.js). O interior do chunk nao e local nem
+    patchavel pelo deploy main+entrada+mobile.css.
+  - O que e local/compartilhado: os componentes do kit no main
+    (readpane idr = section.wlf-panel.wlf-readpane com
+    .wlf-readpane__head/.wlf-letterhead + .wlf-readpane__body;
+    linha .wlf-msgrow) e o CSS do kit no main.orig.css
+    (.wlf-mailpage, .wlf-readpane, .wlf-maildoc, .wlf-letter*).
+  - Nao ha animacao de saida, ViewTransition nem AnimatePresence
+    no main: em React a troca e um render so (mensagem antiga
+    desmonta, nova monta). Duas mensagens montadas ao mesmo tempo
+    nao se confirmam no codigo local — se o chunk fizer isso,
+    nao e alcancavel daqui.
+
+Causa provavel (combinacao, nesta ordem):
+  1. content-visibility:auto em TODOS os paineis (camada de
+     memoria v7 do mobile.css, paisagem baixa + pointer coarse:
+     `.wlf-panel,.wlf-card{content-visibility:auto;
+     contain-intrinsic-size:auto 120px}`). O detalhe da mensagem
+     e um .wlf-panel (.wlf-readpane) e a lista tambem. No mobile
+     a mailpage empilha (lista curta em cima, detalhe embaixo,
+     pagina rolando): o painel do detalhe vive fora da tela ou
+     na borda, com placeholder de 120px, e o Safari iOS tem
+     historico de tile velho nao invalidado com
+     content-visibility + clip-path (.wlf-panel tem
+     clip-path:var(--shape-plate)) — ao trocar a mensagem, o
+     conteudo novo pinta sobre o tile da anterior por ~1s:
+     dois cabecalhos/corpos sobrepostos. E o mesmo motivo da
+     isencao ja feita p/ o painel do splan (v33/v34).
+  2. Animacao de entrada a cada troca: .wlf-maildoc tem
+     `animation:wlf-maildoc-in var(--dur) var(--ease) both`
+     (opacity 0->1 + translateY, --dur=.18s). Curta sozinha,
+     mas promove camada nova a cada mensagem e alimenta o
+     tile velho do item 1. E, nas cartas com assinatura,
+     .wlf-letter__hand.is-writing anima a caligrafia por
+     1.4s com delay de .35s (+ carimbo .is-fresh aos 2.3s):
+     e a janela de ~1s do relato, com a tela "viva" durante
+     a troca.
+  3. Scroll anchoring do scroller da pagina (v23:
+     .wlf-page:has(.wlf-mailpage) rola): trocar p/ mensagem de
+     outra altura pode ancorar/deslocar a posicao no meio da
+     troca, somando ao embaralhado.
+
+Correcao (CSS puro, so mobile paisagem baixa; desktop intacto;
+sem JS, sem patch no main):
+  1. Isentar os paineis da mailpage/readpane do
+     content-visibility (visible + contain-intrinsic-size:none),
+     padrao da isencao do splan. Custo: esses 2 paineis pintam
+     sempre — sao a tela aberta, nao lista longa fora de tela.
+  2. Sem animacao de troca no mobile: maildoc sem
+     wlf-maildoc-in (sem camada nova por mensagem), assinatura
+     ja completa (stroke-dashoffset:0, igual ao
+     prefers-reduced-motion do proprio jogo) e carimbo ja no
+     estado final (opacity natural .86). Nada some: so nao
+     anima.
+  3. overflow-anchor:none no scroller da inbox: a posicao nao
+     pula quando a altura da mensagem muda.
+
+Limites honestos: sem o chunk OfficePage nao da p/ provar se ha
+duas mensagens montadas la dentro; se o embaralhado persistir
+com isto, a causa mora no chunk (montagem dupla/transicao
+interna) e so rebuild resolve. Reversao: retirar o bloco
+CAIXA_ENTRADA_CSS da soma do MOBILE_CSS volta a v37 nesta tela.
+
+Encaixe no integrar (v38 = v37 + frentes): igual as frentes de
+CSS anteriores (GESTO_CSS etc.) — concatenar este arquivo no
+patch e somar ao MOBILE_CSS antes do bloco
+`if __name__ == "__main__":`, p.ex.:
+
+    # ---- v38: caixa de entrada sem sobreposicao (frente-entrada) ----
+    <conteudo deste arquivo>
+    MOBILE_CSS = MOBILE_CSS + CAIXA_ENTRADA_CSS
+
+Sem MAIN_PATCHES: nada no main.js muda nesta frente (badge/
+marcador v38 e do integrar, como sempre). patch_mobile_css
+reescreve o mobile.css inteiro a partir do MOBILE_CSS, entao a
+reaplicacao e idempotente por construcao.
+"""
+
+CAIXA_ENTRADA_CSS = r'''
+/* ===== WLF v38 frente-entrada: Caixa de entrada sem sobreposicao =====
+   Troca de mensagem no mobile paisagem: sem tile velho do
+   content-visibility (v7) sobre o conteudo novo, sem animacao de
+   entrada promovendo camada a cada troca e sem salto de scroll
+   anchoring. Desktop e retrato intactos. Ver patches.py. */
+@media (orientation:landscape) and (max-height:560px){
+  /* 1) detalhe (.wlf-panel.wlf-readpane) e lista fora do
+        content-visibility:auto da camada v7: painel da tela
+        aberta pinta sempre, sem placeholder de 120px nem tile
+        da mensagem anterior (padrao da isencao do splan). */
+  .wlf-mobile .wlf-mailpage .wlf-panel,
+  .wlf-mobile .wlf-mailpage .wlf-card,
+  .wlf-mobile .wlf-readpane{
+    content-visibility:visible;
+    contain-intrinsic-size:none;
+  }
+  /* 2) sem animacao de troca: maildoc entra direto no estado
+        final, sem camada nova por mensagem. */
+  .wlf-mobile .wlf-mailpage .wlf-maildoc,
+  .wlf-mobile .wlf-readpane .wlf-maildoc{
+    animation:none!important;
+    transform:none;
+    will-change:auto;
+  }
+  /* assinatura ja escrita e carimbo ja posto (estado final,
+     igual ao prefers-reduced-motion do jogo): some a janela
+     de ~1.75s de caligrafia a cada carta aberta. */
+  .wlf-mobile .wlf-mailpage .wlf-letter__hand.is-writing path,
+  .wlf-mobile .wlf-readpane .wlf-letter__hand.is-writing path{
+    animation:none!important;
+    stroke-dashoffset:0;
+  }
+  .wlf-mobile .wlf-mailpage .wlf-letter__done.is-fresh,
+  .wlf-mobile .wlf-readpane .wlf-letter__done.is-fresh{
+    animation:none!important;
+  }
+  /* 3) posicao de rolagem nao pula quando a altura da
+        mensagem trocada muda. */
+  .wlf-mobile .wlf-page:has(.wlf-mailpage){
+    overflow-anchor:none;
+  }
+}
+'''
+
+MAIN_PATCHES = MAIN_PATCHES + MEMORIA_MAIN_PATCHES
+MOBILE_CSS = MOBILE_CSS + LAYOUT_CSS + CAIXA_ENTRADA_CSS
+_patch_main_v37 = patch_main
+def patch_main(path):
+    _atual = open(path, encoding='utf-8').read()
+    if '/*WLF_BUILD_v38*/' in _atual and '__wlfSceneSeq' in _atual:
+        print(f'{path}: main ja v38, pulando main')
+    else:
+        _patch_main_v37(path)
+    r = patch_assets(path)
+    print(f'{path}: assets de cena patchados {r["patched"]}')
 
 if __name__ == "__main__":
     patch_main(sys.argv[1])
