@@ -2254,6 +2254,262 @@ def aplicar(text):
 MAIN_PATCHES = MAIN_PATCHES + ZOOM_PATCHES + ESCORA_PATCHES
 MOBILE_CSS = MOBILE_CSS + ZOOM_CSS + ESCORA_CSS
 
+# ---- v32 guardas: causa A5 false?.map + zoom/escora defensivos ----
+#!/usr/bin/env python3
+"""WLF v32 — frente-zoom: causa provada do boundary + guardas defensivas.
+
+CAUSA PROVADA (fora da frente-zoom, achada ao exercitar o escanteio):
+a expressao da v30 A5 `(!__opp?.men?.length&&e.theirs)?.map(...)`
+lanca TypeError sempre que o overlay do adversario esta ligado
+(men.length>0): `!length` e false, `false&&e.theirs` e false, e
+`false?.map` NAO e undefined — ?. so guarda null/undefined, entao
+chama undefined como funcao. Escanteio ofensivo (cornerFor, overlay
+ligado por padrao) cai no error boundary em qualquer tela, mobile ou
+desktop, com ou sem zoom. Correcao minima abaixo (ternario). O
+coordenador deve conferir se outra frente ja incluiu esta mesma
+correcao antes de integrar (ancora unica; aplicar() e idempotente,
+mas duas copias na lista sao desnecessarias).
+
+Guardas da frente-zoom sobre a v31 (sem feature nova):
+
+Base: main ja com v31 aplicada (ancoras conferidas 1x no main v31
+reproduzido dos originais; ver auditoria.md). Integrar DEPOIS da v31:
+    MAIN_PATCHES = MAIN_PATCHES + ZOOM32_PATCHES
+    MOBILE_CSS = MOBILE_CSS + ZOOM32_CSS   (vazio: nenhum CSS novo)
+Sem formato de save novo. Nao muda o zoom valido (escanteio/falta
+ofensiva mobile): mesmo default, mesmo botao, mesmos indicadores.
+
+O que corrige (bug provado no teste-zoom-v32.mjs):
+  - Vazamento de estado: __zoom e estado do ULa e sobrevive a troca de
+    plano/situacao na mesma instancia. Abrir escanteio ofensivo (zoom
+    ligado) e trocar para escanteio/falta defensiva (half="bottom") ou
+    plano de momento (half="full") mantinha indicadores "v nome",
+    classe is-zoom no half e is-zoom no .wlf-splan__board (board
+    absoluto cobrindo a lista) numa tela sem botao para desligar.
+    Agora tudo e gated por __zoomOn = __zoom && half==="top", e o
+    efeito depende de [__zoom, half] para limpar a classe ao trocar.
+
+Guardas (removem a frente-zoom como primeira a cair em dado malformado
+que o ULa original/v30 tambem nao tolera; nao consertam dado invalido):
+  - board/ball ausentes no inicializador, no style e nos indicadores
+    (e?.ball); ours ausente vira [] nos indicadores.
+  - entrada null/sem x finito em ours ou opp.men e ignorada nos
+    indicadores; men ausente nao derruba o indicador (t?.[te]);
+    opp.men nao-array vira [].
+  - efeito: el?.classList?.toggle/remove (ref/ancestral sem classList
+    nao derruba o commit).
+"""
+
+ZOOM32_PATCHES = [
+    # CAUSA PROVADA (v30 A5): false?.map lanca com overlay ligado
+    [['(!__opp?.men?.length&&e.theirs)?.map'],
+     '(__opp?.men?.length?[]:e.theirs)?.map', 1],
+    # inicializador: board ausente nao derruba no zoom (original cai depois)
+    [['J.useState(()=>__wlfZoomDefault(i,e.ball))'],
+     'J.useState(()=>__wlfZoomDefault(i,e?.ball))', 1],
+    # efeito: so liga is-zoom no half de cima; limpa ao trocar de half
+    [['el?.classList.toggle("is-zoom",__zoom);'
+      'return()=>el?.classList.remove("is-zoom")},[__zoom])'],
+     'el?.classList?.toggle("is-zoom",__zoom&&i==="top");'
+     'return()=>el?.classList?.remove("is-zoom")},[__zoom,i])', 1],
+    # __zoomOn: zoom efetivo (estado + half de cima)
+    [['const __zoomBtn=i==="top"'],
+     'const __zoomOn=__zoom&&i==="top",__zoomBtn=i==="top"', 1],
+    # indicadores nossos: gated + guardas de dado
+    [['__zoomInds=__zoom?[...e.ours.map((ee,te)=>ee.y>36&&t[te]?.name?'],
+     '__zoomInds=__zoomOn?[...(e?.ours??[]).map((ee,te)=>'
+     'ee&&Number.isFinite(ee.x)&&ee.y>36&&t?.[te]?.name?', 1],
+    # indicadores do adversario: gated via __zoomOn + guardas de dado
+    [['...(__opp?.men??[]).map(ee=>ee.y>36?'],
+     '...(Array.isArray(__opp?.men)?__opp.men:[]).map(ee=>'
+     'ee&&Number.isFinite(ee.x)&&ee.y>36?', 1],
+    # classe is-zoom do half segue o zoom efetivo
+    [['+(__zoom?" is-zoom":"")'], '+(__zoomOn?" is-zoom":"")', 1],
+    # ball ausente no style/indicadores
+    [['__wlfZoomTx(e.ball)'], '__wlfZoomTx(e?.ball)', 1],
+    [['__wlfZoomX(ee.x,e.ball)'], '__wlfZoomX(ee.x,e?.ball)', 1],
+]
+
+ZOOM32_CSS = ""
+
+
+def aplicar(text):
+    for olds, new, want in ZOOM32_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+#!/usr/bin/env python3
+"""WLF v32 frente ESCORA (defensiva) — guardas mínimas sobre a v31.
+
+Base: main JÁ patchado pela v31 (âncoras são o texto v31, 1x cada;
+integrar DEPOIS de ZOOM_PATCHES + ESCORA_PATCHES, ex.:
+MAIN_PATCHES = MAIN_PATCHES + ESCORA_V32_PATCHES). Sem CSS novo, sem
+entrada novo, sem formato de save novo, sem push/deploy aqui.
+
+Bugs provados na v31 (ver auditoria.md + teste.py, que exercita o
+código extraído do main v31 antes/depois):
+  G1 loop ownStrength fora do for (p fora de escopo): __wlfOppInfo
+     lançava ReferenceError capturado pelo try/catch e retornava null
+     sempre — adversário genérico e estimativas no default.
+  G2 __flick sem guarda de escorador/board: attack slot fora de
+     X.ours (ou X.ours ausente) = TypeError no render do escanteio
+     (error boundary); zona corrompida {x} sem y = elipse/rótulo NaN.
+     Agora: posição/zona finitas ou null, try/catch de cinto, onMove
+     ignora ponto não-finito. Plano antigo intentTo sem intentZone
+     continua igual (zona sobre o companheiro).
+  G3 __wlfFlickCalc: heading/strength/known/oppBest NaN (atributo
+     faltante) gerava ±NaNm · ~NaN%; agora caem nos defaults.
+  G4 __wlfFlickPresetId: zona corrompida vira "livre" explicitamente
+     (null continua "").
+  G5 seletor ESCORAR PARA: zona corrompida + intentTo mostra
+     "legado" (com a opção presente) em vez de "livre"; escolher
+     "livre" com zona corrompida grava zona padrão finita em vez de
+     perpetuar {x} sem y e limpar o intentTo.
+  G6 leitura Yre: intentZone exige x E y finitos (antes só x; y
+     ausente virava d=0 silencioso).
+  G7 motor intentHeader: intentZone exige d E o finitos; zona
+     NaN/crua {x,y} gerava velocidade da bola NaN — agora cai no
+     legado intentTo (ou sem flick, como antes da v31).
+"""
+
+_FLICK_OLD = (
+    'const __flick=(()=>{if(!A||!X||!t5(A.situation)||'
+    '(A.intent!=="flick"&&A.intent!=="mixed"))return null;'
+    'const __atk=(A.roles??[]).indexOf("attack");if(__atk<=0)return null;'
+    'const __zone=A.intentZone??(A.intentTo&&X.ours[A.intentTo]'
+    '?{x:X.ours[A.intentTo].x,y:X.ours[A.intentTo].y}:null);'
+    'if(!__zone)return null;'
+    'const __n=t[__atk]?.n,'
+    '__head=__oppInfo?.ownAerial?.[__n]??.65,'
+    '__str=__oppInfo?.ownStrength?.[__n]??.65,'
+    '__known=Math.max(0,Math.min(1,r?.(A.id)??1)),'
+    '__oppBest=__oppInfo?.defs?.length?__oppInfo.defs[0].score/2:.65,'
+    '__c=__wlfFlickCalc(X.ours[__atk],__zone,__head,__str,__known,__oppBest);'
+    'return{...__zone,atk:X.ours[__atk],rx:__c.rx,ry:__c.ry,'
+    'label:`ZONA DA ESCORA ±${__c.sigmaM.toFixed(1).replace(".",",")}m'
+    ' · ~${__c.quality}%`,'
+    'sub:`estimativa · disputa ${__c.win>=.6?"favorável"'
+    ':__c.win>=.45?"equilibrada":"difícil"} · arraste a zona`,'
+    'onMove:__pt=>N({...A,intentZone:{'
+    'x:Math.max(8,Math.min(82,Math.round(__pt.x*10)/10)),'
+    'y:Math.max(3,Math.min(30,Math.round(__pt.y*10)/10))},'
+    'intentTo:void 0,intent:A.intent??"flick"})};})();')
+
+_FLICK_NEW = (
+    'const __flick=(()=>{try{if(!A||!X||!t5(A.situation)||'
+    '(A.intent!=="flick"&&A.intent!=="mixed"))return null;'
+    'const __atk=(A.roles??[]).indexOf("attack");if(__atk<=0)return null;'
+    'const __atkPos=X.ours?.[__atk];'
+    'if(!__atkPos||!Number.isFinite(__atkPos.x)'
+    '||!Number.isFinite(__atkPos.y))return null;'
+    'const __zoneOk=__z=>__z&&Number.isFinite(__z.x)'
+    '&&Number.isFinite(__z.y)?{x:__z.x,y:__z.y}:null,'
+    '__zone=__zoneOk(A.intentZone)'
+    '??__zoneOk(A.intentTo?X.ours?.[A.intentTo]:null);'
+    'if(!__zone)return null;'
+    'const __n=t[__atk]?.n,'
+    '__head=__oppInfo?.ownAerial?.[__n]??.65,'
+    '__str=__oppInfo?.ownStrength?.[__n]??.65,'
+    '__known=Math.max(0,Math.min(1,r?.(A.id)??1)),'
+    '__oppBest=__oppInfo?.defs?.length?__oppInfo.defs[0].score/2:.65,'
+    '__c=__wlfFlickCalc(__atkPos,__zone,__head,__str,__known,__oppBest);'
+    'return{...__zone,atk:__atkPos,rx:__c.rx,ry:__c.ry,'
+    'label:`ZONA DA ESCORA ±${__c.sigmaM.toFixed(1).replace(".",",")}m'
+    ' · ~${__c.quality}%`,'
+    'sub:`estimativa · disputa ${__c.win>=.6?"favorável"'
+    ':__c.win>=.45?"equilibrada":"difícil"} · arraste a zona`,'
+    'onMove:__pt=>{if(!__pt||!Number.isFinite(__pt.x)'
+    '||!Number.isFinite(__pt.y))return;'
+    'N({...A,intentZone:{'
+    'x:Math.max(8,Math.min(82,Math.round(__pt.x*10)/10)),'
+    'y:Math.max(3,Math.min(30,Math.round(__pt.y*10)/10))},'
+    'intentTo:void 0,intent:A.intent??"flick"})}};'
+    '}catch{return null}})();')
+
+ESCORA_V32_PATCHES = [
+    # G1 chaves no loop: ownStrength dentro do for/if
+    [['if(p.number!=null)ownAerial[p.number]=at(p).aerial??.5;'
+      'ownStrength[p.number]=at(p).strength??.5;'],
+     'if(p.number!=null){ownAerial[p.number]=at(p).aerial??.5;'
+     'ownStrength[p.number]=at(p).strength??.5}', 1],
+    # G2 __flick defensivo (escorador/board/zona finitos + try/catch)
+    [[_FLICK_OLD], _FLICK_NEW, 1],
+    # G3 atributos nao-finitos caem nos defaults do calculo
+    [['const __wlfFlickCalc=(atk,zone,heading,strength,known,oppBest)=>{\n'
+      'const dx=(zone.x-atk.x)/90*68,dy=(zone.y-atk.y)/120*105,'],
+     'const __wlfFlickCalc=(atk,zone,heading,strength,known,oppBest)=>{\n'
+     'heading=Number.isFinite(heading)?heading:.65;'
+     'strength=Number.isFinite(strength)?strength:.65;'
+     'known=Number.isFinite(known)?known:1;'
+     'oppBest=Number.isFinite(oppBest)?oppBest:.65;\n'
+     'const dx=(zone.x-atk.x)/90*68,dy=(zone.y-atk.y)/120*105,', 1],
+    # G4 preset de zona corrompida = livre (null continua "")
+    [['if(!zone)return"";'],
+     'if(!zone)return"";'
+     'if(!Number.isFinite(zone.x)||!Number.isFinite(zone.y))'
+     'return"livre";', 1],
+    # G5 seletor: valor/opcao legado e onChange livre com zona sã
+    [['value:A?.intentZone?__wlfFlickPresetId(A.intentZone,__escoraSide)'
+      ':A?.intentTo?"legado":"",'],
+     'value:A?.intentZone&&Number.isFinite(A.intentZone.x)'
+     '&&Number.isFinite(A.intentZone.y)'
+     '?__wlfFlickPresetId(A.intentZone,__escoraSide)'
+     ':A?.intentTo?"legado":"",', 1],
+    [['...(A?.intentTo&&!A?.intentZone'
+      '?[{id:"legado",label:"Companheiro (plano antigo)"}]:[])'],
+     '...(A?.intentTo&&!(A?.intentZone'
+     '&&Number.isFinite(A.intentZone.x)'
+     '&&Number.isFinite(A.intentZone.y))'
+     '?[{id:"legado",label:"Companheiro (plano antigo)"}]:[])', 1],
+    [['__zone=__p?{x:__p.x,y:__p.y}'
+      ':A.intentZone??{x:45-8*__escoraSide,y:9},'],
+     '__zone=__p?{x:__p.x,y:__p.y}'
+     ':A.intentZone&&Number.isFinite(A.intentZone.x)'
+     '&&Number.isFinite(A.intentZone.y)'
+     '?{x:A.intentZone.x,y:A.intentZone.y}'
+     ':{x:45-8*__escoraSide,y:9},', 1],
+    # G6 leitura Yre exige x e y finitos
+    [['e.intentZone&&Number.isFinite(e.intentZone.x)'
+      '&&(d[ai].intentZone=i(e.intentZone))'],
+     'e.intentZone&&Number.isFinite(e.intentZone.x)'
+     '&&Number.isFinite(e.intentZone.y)'
+     '&&(d[ai].intentZone=i(e.intentZone))', 1],
+    # G7 motor exige d e o finitos (senao legado/sem flick)
+    [['zt=i.intentZone?{x:s-(s>52.5?1:-1)*i.intentZone.d,'
+      'y:Ce+i.intentZone.o*(Math.sign(e.ball.y-Ce)'
+      '||Math.sign(a.y-Ce)||1)}:null,'],
+     'zt=i.intentZone&&Number.isFinite(i.intentZone.d)'
+     '&&Number.isFinite(i.intentZone.o)'
+     '?{x:s-(s>52.5?1:-1)*i.intentZone.d,'
+     'y:Ce+i.intentZone.o*(Math.sign(e.ball.y-Ce)'
+     '||Math.sign(a.y-Ce)||1)}:null,', 1],
+]
+
+ESCORA_V32_CSS = ''  # nenhuma camada CSS nova
+
+
+def aplicar(text):
+    for olds, new, want in ESCORA_V32_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+MAIN_PATCHES = MAIN_PATCHES + ZOOM32_PATCHES + ESCORA_V32_PATCHES
+MOBILE_CSS = MOBILE_CSS + ZOOM32_CSS + ESCORA_V32_CSS
+
 def patch_main(path):
     text = open(path, encoding='utf-8').read()
     for idx, (olds, new, want) in enumerate(MAIN_PATCHES):
@@ -2300,7 +2556,7 @@ def patch_main(path):
 #
 # Opcional, recomendado: embutir o marcador exato da build no main,
 # somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
-#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v31*/function hb(e,a=!1){", 1]]
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v32*/function hb(e,a=!1){", 1]]
 # (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
 # aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
 
@@ -2343,7 +2599,7 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v31";
+const WLF_BUILD = "v32";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
@@ -2579,7 +2835,7 @@ def patch_entrada_v29(text):
 V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
 
 V29_MAIN_PATCHES = [
-  [["function hb(e,a=!1){"], "/*WLF_BUILD_v31*/function hb(e,a=!1){", 1],
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v32*/function hb(e,a=!1){", 1],
   [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
   [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
     "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
