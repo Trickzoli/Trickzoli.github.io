@@ -4038,7 +4038,7 @@ def patch_main(path):
 #
 # Opcional, recomendado: embutir o marcador exato da build no main,
 # somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
-#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v36*/function hb(e,a=!1){", 1]]
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v37*/function hb(e,a=!1){", 1]]
 # (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
 # aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
 
@@ -4081,7 +4081,7 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v36";
+const WLF_BUILD = "v37";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
@@ -4317,7 +4317,7 @@ def patch_entrada_v29(text):
 V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
 
 V29_MAIN_PATCHES = [
-  [["function hb(e,a=!1){"], "/*WLF_BUILD_v36*/function hb(e,a=!1){", 1],
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v37*/function hb(e,a=!1){", 1],
   [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
   [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
     "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
@@ -4336,6 +4336,615 @@ def patch_entrada(path):
     text2 = patch_entrada_v29(text)
     if text2 != text:
         open(path, "w", encoding="utf-8").write(text2)
+
+# ---- v37: coletiva serializada (frente B) ----
+#!/usr/bin/env python3
+"""WLF v37 frente B — coletiva de imprensa (PressRoom) serializada.
+
+Sintoma (Patrick, iPhone 13 paisagem): a coletiva trava/fecha, como
+tudo que e 3D. Base: main v36 (fix-v36/patch-ios-save.py aplicado aos
+originais, 20.498.188 B); ancoras conferidas 1x nele.
+
+Diagnostico (main v36; interior do chunk PressRoom nao e local nem
+patchavel pelo deploy main+entrada+css):
+  - Cena: chunk PressRoom-B-6p1vu9.js (PressPage) + PressRoom CSS.
+    Nas deps do main so [59,1,2,60]: three/stage NAO vem do main —
+    se a cena e 3D (relato do Patrick), three/stage/texturas/faces
+    nascem de import dinamico DENTRO do chunk, junto do mount.
+    Sala: hall small/medium/large = 5/16/29 jornalistas (VQ.seats),
+    hands com nome/veiculo/band — faces/backdrop montam no mount.
+    Workers conhecidos (crowd/ground/light/flagMotion) sao da
+    partida/estadio; nenhum worker de coletiva e visivel do main.
+  - Abertura hoje: um() sincronico -> D({kind:"PRESS"}) -> lazy wnr
+    suspende no Suspense raiz fallback:null = tela em branco/congelada
+    durante fetch+parse do chunk (o "trava"), sem evict, sem pausa,
+    sem segurar o autosave de repouso (4 s mobile), sem timeout e
+    SEM error boundary (throw no render derruba a raiz; partida e
+    watch tem boundary tz, a coletiva nao).
+  - Caminhos: pos-partida imediato (onClose do modal: bt&&Dy()&&um();
+    PostMatchTalk onPress: Ie.current=match, um()) — heap/GPU da
+    partida ainda residentes, teardown do modal recem-feito;
+    convite na inbox (PRESS_INVITE/PRESS_QUESTION) e dashboard.
+    Pre-jogo/convite pode ser a 1a vez que three/stage parseiam.
+  - Junto: OfficePage (iDa) tem PressRoom nas deps de preload
+    [..,59,60,61] — abrir o escritorio dispara parse da coletiva em
+    rajada com OfficePage/KitPanel/rivalPicture/HealthReport/etc.
+  - Saida hoje: _9() so troca a tela (digest/office/null). Sem evict
+    pos-unmount: caches transitórios da cena ficam p/ o proximo pico.
+    Key R.n=Date.now(): cada abertura remonta a cena inteira.
+  - Pico provavel (jetsam, nao erro JS): residente carreira+mod
+    (+partida, no pos-jogo) + parse PressRoom(+three/stage internos
+    na 1a vez) + mount cena/faces/backdrop/GPU + autosave de repouso,
+    tudo no mesmo instante, sem serializacao nenhuma.
+
+Correcao (so mobile bT(); desktop = caminho original; qualidade
+final mantida — adiar/ordenar sim, rebaixar nao; mod normal):
+  1. Loader nomeado __wlfPressLoad; preload so do CSS ([60], padrao
+     A3 da v36) e OfficePage sem pre-carregar o JS da coletiva (59).
+  2. um() mobile: holdSaves -> __wlfMatchSeq (v36) [evict+pausa ->
+     carregar a coletiva (timeout 20 s, abortOnError)] -> so entao
+     monta (chunk ja resolvido: sem Suspense em branco). Cartao de
+     etapas honesto pt-BR com escape "Abrir sem esperar" (escape/
+     timeout = caminho antigo, Suspense sob demanda). Guarda de
+     reentrada. Falha do chunk: NAO abre, fica onde esta, toast
+     pt-BR, coletiva continua pendente (tentar de novo/pular) —
+     fallback sem derrubar o jogo nem perder o estado da coletiva.
+  3. Teardown _9(): destino original intacto (digest/office/null) +
+     evict agressivo 400 ms apos o unmount (se estadio nao estiver
+     vivo), p/ caches da cena nao somarem no proximo pico.
+  4. Error boundary tz (o mesmo da partida) em volta do PressPage:
+     throw da cena volta pelo _9() com aviso, sem derrubar a raiz.
+
+Limites honestos: interior do chunk (ordem de import three/stage,
+spawn de workers se houver, dispose de texturas/faces, DPR) nao e
+patchavel pelo deploy; aqui serializa-se parse x mount x save x
+teardown da partida. Se a aba "press" dentro do OfficePage importar
+o PressRoom estaticamente, o grafo ainda o parseia ao abrir o
+escritorio (remover do preload so acaba a rajada). Reversao: retirar
+a soma COLETIVA_PATCHES.
+"""
+
+# ------------------------------------------------- P1 loader + sem rajada
+_WNR_OLD = (
+    'wnr=ut.lazy(()=>pe(()=>import("./PressRoom-B-6p1vu9.js"),'
+    '__vite__mapDeps([59,1,2,60])).then(e=>({default:e.PressPage})))'
+)
+_WNR_NEW = (
+    '/*v37-coletiva*/__wlfPressLoad=()=>pe('
+    '()=>import("./PressRoom-B-6p1vu9.js"),__vite__mapDeps([60])),'
+    'wnr=ut.lazy(()=>__wlfPressLoad().then(e=>({default:e.PressPage})))'
+)
+
+# --------------------------------------- P2 escritorio nao pre-carrega
+_IDA_OLD = (
+    'iDa=()=>pe(()=>import("./OfficePage-CDbKEN-N.js"),'
+    '__vite__mapDeps([56,1,2,46,53,54,57,58,49,50,59,60,61]))'
+)
+_IDA_NEW = (
+    '/*v37-coletiva*/iDa=()=>pe(()=>import("./OfficePage-CDbKEN-N.js"),'
+    '__vite__mapDeps([56,1,2,46,53,54,57,58,49,50,60,61]))'
+)
+
+# ------------------------------------------------- P3 abertura serializada
+UM_OLD = (
+    'um=()=>{Ke(),nt.current=R?.kind==="OFFICE"?R:null,'
+    'D({kind:"PRESS",n:Date.now()})}'
+)
+UM_NEW = (
+    '/*v37-coletiva*/um=()=>{'
+    'const prev=R?.kind==="OFFICE"?R:null,'
+    'open=()=>{Ke(),nt.current=prev,D({kind:"PRESS",n:Date.now()})};'
+    'if(!bT()||typeof __wlfMatchSeq!=="function")return open();'
+    'if(globalThis.__wlfPressOpening)return;'
+    'globalThis.__wlfPressOpening=!0;'
+    'try{fe.holdSavesForMoment(!0)}catch{}'
+    '__wlfMatchSeq(['
+    '{label:"Liberando memória",run:async()=>{'
+    'fe.evictTransientCaches(!0);await __wlfYield(250)},'
+    'timeout:5e3,pause:150,continueOnTimeout:!0},'
+    '{label:"Carregando a coletiva",run:()=>__wlfPressLoad(),'
+    'timeout:2e4,pause:200,abortOnError:!0}'
+    '],{title:"Preparando a coletiva",cap:35e3,'
+    'escape:"Abrir sem esperar",hold:0}).then(res=>{'
+    'globalThis.__wlfPressOpening=!1;'
+    'if(res?.[1]?.status==="rejected"){'
+    'try{ii("Não foi possível abrir a coletiva agora. '
+    'Ela continua pendente — tente de novo.",!1)}catch{}return}'
+    'open()},()=>{globalThis.__wlfPressOpening=!1;open()})}'
+)
+
+# ------------------------------------------------------- P4 teardown limpo
+_9_OLD = (
+    '_9=()=>{const ie=Ie.current;if(Ie.current=null,ie){'
+    'nt.current=null,D(null),ka({stage:"digest",match:ie});return}'
+    'const Pe=nt.current;nt.current=null,'
+    'D(Pe?.kind==="OFFICE"?{...Pe,n:Pe.n+1}:null)}'
+)
+_9_NEW = (
+    '/*v37-coletiva*/_9=()=>{const ie=Ie.current;'
+    'if(bT())setTimeout(()=>{try{'
+    '!globalThis.__wlfStadiumLive&&fe.evictTransientCaches(!0)'
+    '}catch{}},400);'
+    'if(Ie.current=null,ie){'
+    'nt.current=null,D(null),ka({stage:"digest",match:ie});return}'
+    'const Pe=nt.current;nt.current=null,'
+    'D(Pe?.kind==="OFFICE"?{...Pe,n:Pe.n+1}:null)}'
+)
+
+# ------------------------------------------------- P5 boundary da cena
+_RENDER_OLD = 'R?.kind==="PRESS"&&m.jsx(wnr,{state:r,wayOf:Mf,onBack:_9},R.n)'
+_RENDER_NEW = (
+    '/*v37-coletiva*/R?.kind==="PRESS"&&m.jsx(tz,{onRecover:()=>{'
+    'try{ii(w("crash.title"),!1)}catch{}try{_9()}catch{}},'
+    'children:m.jsx(wnr,{state:r,wayOf:Mf,onBack:_9})},R.n)'
+)
+
+COLETIVA_PATCHES = [
+    [[_WNR_OLD], _WNR_NEW, 1],
+    [[_IDA_OLD], _IDA_NEW, 1],
+    [[UM_OLD], UM_NEW, 1],
+    [[_9_OLD], _9_NEW, 1],
+    [[_RENDER_OLD], _RENDER_NEW, 1],
+]
+
+
+def aplicar(text):
+    """Aplica COLETIVA_PATCHES sobre o main v36 (idempotente)."""
+    for olds, new, want in COLETIVA_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+# ---- v37: gerenciador unico de cenas (frente C) ----
+#!/usr/bin/env python3
+"""WLF v37 frente C — gerenciador unico de cenas pesadas.
+
+Sintoma (Patrick, iPhone 13 paisagem): tudo que e 3D trava/fecha
+(estadio, partida, coletiva). Inventario: frente-inventario/inventario.md
+(uma so cena three.js via Stage; 5 portas sem mutex; parse que nunca
+descarrega + spawn de workers ~5,7MB + build/GPU high + save/sim em
+paralelo = jetsam). Base: main v36 + COLETIVA_PATCHES (frente B).
+
+Correcao (so mobile bT(); desktop = caminho original; qualidade final
+cheia, mod normal, save/autosave por dias intactos):
+  1. __wlfSceneSeq/__wlfSceneLoad: mutex + fila unica de montagem de
+     cena pesada (generaliza o __wlfMatchSeq da v36, que continua o
+     executor de etapas com cartao honesto/timeout/escape). Uma cena
+     monta por vez; quem espera ve cartao "aguardando" com escape
+     "Abrir sem esperar" (escape = caminho antigo, por escolha dele);
+     watchdog libera a fila se uma montagem passar do teto+15s (a
+     montagem continua, so nao bloqueia as proximas para sempre).
+     Antes de montar: holdSaves (45s, auto-libera) + evict + pausa,
+     salvo estadio/snapshot: neles evict agressivo previo mataria o
+     ground worker compartilhado/stash e esfriaria a abertura (licao
+     v11) — la e mutex + hold + pausa, sem evict previo.
+  2. Portas cobertas: partida OS/_0/Kd + cadeia de fundo (v36, agora
+     na fila), coletiva um() (frente B, agora na fila) e o lazy dela,
+     estadio A1e (1a carga; cache quente x9e passa direto), snapshot
+     compacto nar (build inteiro na fila, sem cartao/evict/hold: e
+     fundo), lazy OfficePage/TeamMeeting/StudioPage/SharedMatchPage/
+     CampusCanvas (1a carga = parse; remount nao repete factory) e
+     loaders PostMatchTalk/MatchdayDigest (pre-carga pos-jogo
+     serializada, sem cartao/evict/hold p/ nao esfriar nem piscar).
+  3. Evict ao sair: coletiva _9 (frente B), partida Ej e estadio
+     (existentes) + __wlfSceneWrap em escritorio/vestiario/estudio/
+     shared: unmount agenda evict 600ms depois, guardado (estadio nao
+     vivo, fila ociosa, cena nao remontada).
+  4. Gate global de spawn de workers pesados (ground/crowd/light/
+     flagMotion; saveWorker/draco/blob passam nativos): serializa so
+     o nascimento (slot ate 1a mensagem/erro ou 1,8s, +120ms entre
+     spawns — numeros do E1/v10 e do inventario). Nao mata worker
+     quente, nao forca rebuild frio, nao segura o trabalho: a resposta
+     dos chunks so vem no fim, entao o slot libera pelo timeout e o
+     trabalho segue em paralelo como no original. Correcoes sobre o
+     E1: erro de postMessage enfileirado no flush vira evento error
+     (v10 engolia e pendurava o build ate o timeout interno);
+     addEventListener guarda options {once} e tipos fora de
+     message/error/messageerror, anexados ao nascer.
+  5. Fim da rajada de modulepreload restante: css_only_mapdeps()
+     reescreve todo __vite__mapDeps([...]) do main p/ so os indices
+     de CSS (padrao A3 da v36, agora geral); o grafo estatico de
+     import puxa os JS em ordem. Idempotente.
+  6. Guarda de canvas WebGL orfao: registra canvas que ja teve
+     contexto webgl (wrap de getContext), observa remocoes do DOM e,
+     se acumularem >4 orfaos fora do DOM por 3s, forca
+     loseContext nos mais antigos (limite iOS ~8-16 contextos).
+     Abaixo do limiar nao toca em nada (canvas de pool/reuso seguro).
+
+Limites honestos: mutex cobre a janela de carga/montagem, nao a vida
+inteira da cena (coletiva a partir do escritorio nao pode deadlockar);
+build por dentro do chunk (roofs//ground, light//show//crowd, 2
+painters, texturas/DPR) e modulo ES parseado residente nao sao
+patchaveis pelo deploy main+entrada+css. Reversao: retirar a soma
+GERENCIADOR_PATCHES e a chamada css_only_mapdeps no integrar.py.
+"""
+
+import json
+import re
+
+# ------------------------------------------------------------ G1 helper
+MANAGER_JS = r'''
+;/*v37-gerenciador*/(()=>{try{
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const queue=[];let active=0;const mounted={};
+function waitingCard(title,onEscape){try{
+if(typeof document==="undefined"||!document.body)return null;
+document.getElementById("wlf-scenewait")?.remove();
+const el=document.createElement("div");el.id="wlf-scenewait";
+el.setAttribute("role","status");el.setAttribute("aria-live","polite");
+el.style.cssText="position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:99980;background:rgba(8,14,24,.94);color:#fff;border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:10px 14px;font:600 13px/1.4 system-ui,sans-serif;min-width:min(340px,88vw);max-width:88vw;box-shadow:0 10px 30px rgba(0,0,0,.45)";
+const t=document.createElement("div");t.textContent=title;el.append(t);
+const s=document.createElement("div");
+s.style.cssText="opacity:.75;font-weight:500";
+s.textContent="Aguardando a cena anterior terminar…";el.append(s);
+const btn=document.createElement("button");btn.type="button";
+btn.textContent="Abrir sem esperar";
+btn.style.cssText="margin-top:8px;padding:7px 14px;border-radius:99px;cursor:pointer;border:1px solid rgba(255,255,255,.35);background:transparent;color:#e7f7fa;font:600 12px system-ui,sans-serif";
+btn.addEventListener("click",onEscape);el.append(btn);
+document.body.append(el);
+return{remove(){try{el.remove()}catch{}}}}catch{return null}}
+function pump(){while(active<1&&queue.length)queue.shift().start()}
+function enqueue(name,title,opts,job){
+if(!bT())return job();
+return new Promise((resolve,reject)=>{
+const entry={started:false,released:false,card:null,
+start(){if(entry.started)return;entry.started=true;
+entry.card?.remove();active++;
+entry.watchdog=setTimeout(()=>entry.release(),
+((opts&&opts.cap)||45000)+15000);
+Promise.resolve().then(job).then(resolve,reject)
+.finally(()=>entry.release())},
+release(){if(entry.released)return;entry.released=true;
+clearTimeout(entry.watchdog);active=Math.max(0,active-1);pump()}};
+queue.push(entry);
+if((active>0||queue.length>1)&&(!opts||opts.overlay!==false)&&!(opts&&opts.bg))
+entry.card=waitingCard(title||"Preparando a cena",()=>{
+const i=queue.indexOf(entry);if(i>=0)queue.splice(i,1);
+entry.start()});
+pump()})}
+globalThis.__wlfSceneBusy=()=>active>0||queue.length>0;
+globalThis.__wlfSceneSeq=(name,steps,opts={})=>
+enqueue(name,opts.title,opts,async()=>{
+if(name!=="partida-bg")try{fe.holdSavesForMoment(!0)}catch{}
+return __wlfMatchSeq(steps,opts)});
+globalThis.__wlfSceneLoad=(name,title,loadFn,opts={})=>{
+if(!bT())return loadFn();
+return enqueue(name,title,opts,async()=>{
+if(opts.hold!==false)try{fe.holdSavesForMoment(!0)}catch{}
+let loadP=null;
+const startLoad=()=>loadP||(loadP=Promise.resolve().then(loadFn));
+const steps=[];
+if(opts.evict!==false)steps.push({label:"Liberando memória",
+run:async()=>{try{fe.evictTransientCaches(!0)}catch{}
+await sleep(200)},timeout:5e3,pause:150,continueOnTimeout:!0});
+else steps.push({label:opts.preLabel||"Preparando",
+run:()=>sleep(opts.prePause??120),timeout:5e3,pause:60,
+continueOnTimeout:!0});
+steps.push({label:opts.loadLabel||"Carregando a cena",
+run:()=>startLoad(),timeout:opts.timeout||3e4,pause:200,
+abortOnError:!0});
+const res=await __wlfMatchSeq(steps,{title,cap:opts.cap||45e3,
+escape:opts.escape||"Abrir sem esperar",overlay:opts.overlay,
+bg:opts.bg,hold:0});
+const last=res[res.length-1];
+if(last&&last.status==="fulfilled")return last.value;
+if(last&&last.status==="rejected")throw last.reason;
+return startLoad()})};
+globalThis.__wlfSceneEvict=name=>{if(!bT())return;
+setTimeout(()=>{try{
+if(active>0||queue.length||globalThis.__wlfStadiumLive)return;
+if(mounted[name]>0)return;
+fe.evictTransientCaches(!0)}catch{}},600)};
+globalThis.__wlfSceneWrap=(name,Comp)=>{
+const W=props=>{ut.useEffect(()=>{
+mounted[name]=(mounted[name]||0)+1;
+return()=>{mounted[name]--;globalThis.__wlfSceneEvict(name)}},[]);
+return m.jsx(Comp,props)};
+W.displayName="wlf-"+name;return W};
+// gate de spawn de workers pesados (E1 v10 corrigido)
+try{if(bT()&&typeof Worker!=="undefined"&&!globalThis.__wlfWorkerGate){
+globalThis.__wlfWorkerGate=1;const Native=Worker;
+const heavy=/\/(?:ground|crowd|light|flagMotion)Worker-[^/]+\.js/;
+const wqueue=[];let wbusy=!1;
+const wrelease=()=>{wbusy=!1;setTimeout(wpump,120)};
+function wpump(){if(wbusy)return;const i=wqueue.findIndex(j=>!j._dead);
+if(i<0)return;wbusy=!0;wqueue.splice(i,1)[0]._start()}
+class Gated{
+constructor(url,opts){this._url=url;this._opts=opts;
+this._real=null;this._dead=!1;this._msgs=[];this._slot=!1;
+this._timer=0;this._listeners={};this._on={};
+if(!heavy.test(String(url?.href??url)))return new Native(url,opts);
+wqueue.push(this);wpump()}
+_start(){if(this._dead){wrelease();return}
+this._slot=!0;this._timer=setTimeout(()=>this._done(),1800);
+try{this._real=new Native(this._url,this._opts)}
+catch(e){this._done();setTimeout(()=>this._emit("error",e),0);return}
+const r=this._real;
+for(const t of["message","error","messageerror"])
+r.addEventListener(t,e=>{this._done();this._emit(t,e)});
+for(const t in this._listeners)
+if(!["message","error","messageerror"].includes(t))
+for(const h of this._listeners[t])
+try{r.addEventListener(t,h.f,h.o)}catch{}
+for(const msg of this._msgs){
+try{r.postMessage(msg[0],msg[1])}
+catch(e){this._done();setTimeout(()=>this._emit("error",e),0);break}}
+this._msgs=[]}
+_done(){if(this._slot){this._slot=!1;clearTimeout(this._timer);wrelease()}}
+_emit(t,e){const h=this._on[t];if(h)try{h.call(this,e)}catch{}
+const list=this._listeners[t]||[];
+for(const entry of[...list]){try{entry.f.call(this,e)}catch{}
+if(entry.o&&entry.o.once)this.removeEventListener(t,entry.f)}}
+postMessage(msg,tr){if(this._dead)return;
+this._real?this._real.postMessage(msg,tr):this._msgs.push([msg,tr])}
+addEventListener(t,f,o){if(typeof f!=="function")return;
+(this._listeners[t]??=[]).push({f,o});
+if(this._real&&!["message","error","messageerror"].includes(t))
+try{this._real.addEventListener(t,f,o)}catch{}}
+removeEventListener(t,f){const a=this._listeners[t];
+if(a){const i=a.findIndex(h=>h.f===f);if(i>=0)a.splice(i,1)}
+try{this._real?.removeEventListener(t,f)}catch{}}
+terminate(){this._dead=!0;this._msgs=[];
+const i=wqueue.indexOf(this);if(i>=0)wqueue.splice(i,1);
+this._done();try{this._real?.terminate()}catch{}this._real=null}
+dispatchEvent(e){return this._real?this._real.dispatchEvent(e):!0}}
+for(const t of["message","error","messageerror"])
+Object.defineProperty(Gated.prototype,"on"+t,
+{get(){return this._on[t]??null},set(f){this._on[t]=f}});
+globalThis.Worker=Gated}}catch{}
+// guarda de canvas WebGL orfao (so acima de 4 acumulados)
+try{if(bT()&&typeof document!=="undefined"&&
+typeof MutationObserver!=="undefined"&&
+typeof HTMLCanvasElement!=="undefined"){
+const webgl=new WeakSet(),orphans=[];
+const orig=HTMLCanvasElement.prototype.getContext;
+if(orig&&!orig.__wlf37){
+const wrapped=function(type,...rest){
+const ctx=orig.call(this,type,...rest);
+if(ctx&&(type==="webgl"||type==="webgl2"||
+type==="experimental-webgl"))webgl.add(this);
+return ctx};
+wrapped.__wlf37=1;
+HTMLCanvasElement.prototype.getContext=wrapped}
+const check=c=>{setTimeout(()=>{try{
+if(c.isConnected||!webgl.has(c))return;
+if(!orphans.includes(c))orphans.push(c);
+while(orphans.length>4){const old=orphans.shift();
+if(old.isConnected)continue;
+const ctx=old.getContext("webgl2")||old.getContext("webgl");
+if(ctx&&!ctx.isContextLost())
+ctx.getExtension("WEBGL_lose_context")?.loseContext();
+old.width=0;old.height=0}}catch{}},3000)};
+new MutationObserver(muts=>{for(const mu of muts)
+for(const n of mu.removedNodes){if(n.nodeType!==1)continue;
+if(n.tagName==="CANVAS")check(n);
+n.querySelectorAll?.("canvas").forEach(check)}})
+.observe(document.documentElement,{childList:!0,subtree:!0})}}catch{}
+}catch{}})();
+'''
+
+_HELPER_OLD = "return results}})();"
+_HELPER_NEW = _HELPER_OLD + MANAGER_JS
+
+# ------------------------------------------- G2-G6 partida/coletiva na fila
+_OS_OLD = "/*v36-partida*/OS=()=>bT()?__wlfMatchSeq(["
+_OS_NEW = '/*v37-gerenciador*/OS=()=>bT()?__wlfSceneSeq("partida",['
+_0_OLD = "const res=await __wlfMatchSeq(["
+_0_NEW = 'const res=await __wlfSceneSeq("partida",['
+_KD_OLD = ('};bT()?__wlfMatchSeq([{label:"Liberando memória",'
+           'run:async()=>{fe.evictTransientCaches(!0);'
+           'await __wlfYield(200)},timeout:5e3,pause:150,'
+           'continueOnTimeout:!0},'
+           '{label:"Carregando a tela da partida",run:()=>cWe(),'
+           'timeout:2e4,pause:200}],{title:"Preparando a partida",'
+           'cap:35e3,escape:"Abrir sem esperar",hold:0})'
+           '.then(abrir,()=>abrir(null))')
+_KD_NEW = ('};bT()?__wlfSceneSeq("partida",[{label:"Liberando memória",'
+           'run:async()=>{fe.evictTransientCaches(!0);'
+           'await __wlfYield(200)},timeout:5e3,pause:150,'
+           'continueOnTimeout:!0},'
+           '{label:"Carregando a tela da partida",run:()=>cWe(),'
+           'timeout:2e4,pause:200}],{title:"Preparando a partida",'
+           'cap:35e3,escape:"Abrir sem esperar",hold:0})'
+           '.then(abrir,()=>abrir(null))')
+_BG_OLD = ('__wlfMatchSeq([{label:"Carregando o 3D da partida",'
+           'run:()=>rSe(),timeout:2e4,pause:200},'
+           '{label:"Carregando os comentários",run:()=>Inr(),'
+           'timeout:12e3,pause:0}],{title:"Partida aberta — '
+           'terminando de preparar",cap:35e3,escape:"Fechar aviso",'
+           'bg:!0,hold:600})')
+_BG_NEW = ('__wlfSceneSeq("partida-bg",[{label:"Carregando o 3D da partida",'
+           'run:()=>rSe(),timeout:2e4,pause:200},'
+           '{label:"Carregando os comentários",run:()=>Inr(),'
+           'timeout:12e3,pause:0}],{title:"Partida aberta — '
+           'terminando de preparar",cap:35e3,escape:"Fechar aviso",'
+           'bg:!0,hold:600})')
+_PRESS_OLD = ('if(!bT()||typeof __wlfMatchSeq!=="function")return open();'
+              'if(globalThis.__wlfPressOpening)return;'
+              'globalThis.__wlfPressOpening=!0;'
+              'try{fe.holdSavesForMoment(!0)}catch{}'
+              '__wlfMatchSeq([')
+_PRESS_NEW = ('if(!bT()||typeof __wlfSceneSeq!=="function")return open();'
+              'if(globalThis.__wlfPressOpening)return;'
+              'globalThis.__wlfPressOpening=!0;'
+              'try{fe.holdSavesForMoment(!0)}catch{}'
+              '__wlfSceneSeq("coletiva",[')
+
+# ------------------------------------------------------ G7 estadio A1e
+_A1E_OPEN_OLD = "function A1e(){return x9e||(x9e=(bT()?__wlfRace("
+_A1E_OPEN_NEW = ('/*v37-gerenciador*/function A1e(){return x9e||(x9e=(bT()?'
+                 '__wlfSceneLoad("estadio","Preparando o estádio",'
+                 '()=>__wlfRace(')
+_A1E_CLOSE_OLD = (',__vite__mapDeps([9,3]))])):Promise.all('
+                  '[pe(()=>import("./stage')
+_A1E_CLOSE_NEW = (',__vite__mapDeps([9,3]))])),{evict:!1,timeout:3e4,'
+                  'cap:45e3,loadLabel:"Carregando o 3D do estádio"})'
+                  ':Promise.all([pe(()=>import("./stage')
+
+# ------------------------------------------------------ G8 snapshot nar
+_NAR_OLD = "async function nar(e){"
+_NAR_NEW = ('/*v37-gerenciador*/function nar(e){return bT()?'
+            '__wlfSceneLoad("snapshot","Preparando a prévia do estádio",'
+            '()=>narRaw37(e),{evict:!1,hold:!1,overlay:!1,timeout:6e4,'
+            'cap:75e3,prePause:60}):narRaw37(e)}'
+            'async function narRaw37(e){')
+
+# --------------------------------- G9-G17 lazy pesados (carga + saida)
+_OFFICE_LOAD_OLD = ('/*v37-coletiva*/iDa=()=>pe(()=>import('
+                    '"./OfficePage-CDbKEN-N.js"),'
+                    '__vite__mapDeps([56,1,2,46,53,54,57,58,49,50,60,61]))')
+_OFFICE_LOAD_NEW = ('/*v37-gerenciador*/iDa=()=>__wlfSceneLoad("escritorio",'
+                    '"Preparando o escritório",()=>pe(()=>import('
+                    '"./OfficePage-CDbKEN-N.js"),'
+                    '__vite__mapDeps([60,61])),{timeout:3e4,cap:45e3,'
+                    'loadLabel:"Carregando o escritório"})')
+_OFFICE_WRAP_OLD = "_nr=ut.lazy(()=>iDa().then(e=>({default:e.OfficePage})))"
+_OFFICE_WRAP_NEW = ('_nr=__wlfSceneWrap("escritorio",'
+                    'ut.lazy(()=>iDa().then(e=>({default:e.OfficePage}))))')
+_PRESS_LAZY_OLD = ('wnr=ut.lazy(()=>__wlfPressLoad()'
+                   '.then(e=>({default:e.PressPage})))')
+_PRESS_LAZY_NEW = ('wnr=ut.lazy(()=>__wlfSceneLoad("coletiva",'
+                   '"Preparando a coletiva",()=>__wlfPressLoad(),'
+                   '{timeout:2e4,cap:35e3,'
+                   'loadLabel:"Carregando a coletiva"})'
+                   '.then(e=>({default:e.PressPage})))')
+_TEAM_OLD = ('knr=ut.lazy(()=>pe(()=>import("./TeamMeeting-CrcsHhhi.js"),'
+             '__vite__mapDeps([105,1,2,106]))'
+             '.then(e=>({default:e.TeamMeeting})))')
+_TEAM_NEW = ('knr=__wlfSceneWrap("vestiario",ut.lazy(()=>'
+             '__wlfSceneLoad("vestiario","Preparando a conversa",'
+             '()=>pe(()=>import("./TeamMeeting-CrcsHhhi.js"),'
+             '__vite__mapDeps([106])),{timeout:25e3,cap:4e4,'
+             'loadLabel:"Carregando a conversa"})'
+             '.then(e=>({default:e.TeamMeeting}))))')
+_STUDIO_OLD = ('inr=ut.lazy(()=>pe(()=>import("./StudioPage-1-43R7zm.js"),'
+               '__vite__mapDeps([91,1,2,92,93]))'
+               '.then(e=>({default:e.StudioPage})))')
+_STUDIO_NEW = ('inr=__wlfSceneWrap("estudio",ut.lazy(()=>'
+               '__wlfSceneLoad("estudio","Preparando o estúdio",'
+               '()=>pe(()=>import("./StudioPage-1-43R7zm.js"),'
+               '__vite__mapDeps([93])),{timeout:25e3,cap:4e4,'
+               'loadLabel:"Carregando o estúdio"})'
+               '.then(e=>({default:e.StudioPage}))))')
+_SHARED_OLD = ('Enr=ut.lazy(()=>pe(()=>import('
+               '"./SharedMatchPage-C7tnb74G.js"),'
+               '__vite__mapDeps([124,122,28,11,16,8,7,1,2,9,3,67,45,68,'
+               '114,6,12,19,18,87,92,123,36]))'
+               '.then(e=>({default:e.SharedMatchPage})))')
+_SHARED_NEW = ('Enr=__wlfSceneWrap("partida-compartilhada",ut.lazy(()=>'
+               '__wlfSceneLoad("partida-compartilhada",'
+               '"Preparando a partida",()=>pe(()=>import('
+               '"./SharedMatchPage-C7tnb74G.js"),'
+               '__vite__mapDeps([68,123])),{timeout:35e3,cap:55e3,'
+               'loadLabel:"Carregando a tela da partida"})'
+               '.then(e=>({default:e.SharedMatchPage}))))')
+_CAMPUS_OLD = ('const per=J.lazy(()=>pe(()=>import('
+               '"./CampusCanvas-Su7mpj69.js"),'
+               '__vite__mapDeps([24,1,2,21,25]))'
+               '.then(e=>({default:e.CampusCanvas})))')
+_CAMPUS_NEW = ('const per=J.lazy(()=>__wlfSceneLoad("campus",'
+               '"Preparando o campus",()=>pe(()=>import('
+               '"./CampusCanvas-Su7mpj69.js"),'
+               '__vite__mapDeps([25])),{evict:!1,timeout:2e4,cap:35e3,'
+               'loadLabel:"Carregando o campus"})'
+               '.then(e=>({default:e.CampusCanvas})))')
+_POST_OLD = ('sDa=()=>pe(()=>import("./PostMatchTalk-DWn6X0BJ.js"),'
+             '__vite__mapDeps([107,1,2,108]))')
+_POST_NEW = ('sDa=()=>__wlfSceneLoad("pos-jogo","Preparando o pós-jogo",'
+             '()=>pe(()=>import("./PostMatchTalk-DWn6X0BJ.js"),'
+             '__vite__mapDeps([108])),{evict:!1,hold:!1,overlay:!1,'
+             'timeout:25e3,cap:4e4})')
+_DIGEST_OLD = ('lDa=()=>pe(()=>import("./MatchdayDigest-BaJqx7wE.js"),'
+               '__vite__mapDeps([109,110,81,1,2,67,45,68,108]))')
+_DIGEST_NEW = ('lDa=()=>__wlfSceneLoad("resumo","Preparando o resumo",'
+               '()=>pe(()=>import("./MatchdayDigest-BaJqx7wE.js"),'
+               '__vite__mapDeps([68,108])),{evict:!1,hold:!1,overlay:!1,'
+               'timeout:25e3,cap:4e4})')
+
+GERENCIADOR_PATCHES = [
+    [[_HELPER_OLD], _HELPER_NEW, 1],
+    [[_OS_OLD], _OS_NEW, 1],
+    [[_0_OLD], _0_NEW, 1],
+    [[_KD_OLD], _KD_NEW, 1],
+    [[_BG_OLD], _BG_NEW, 2],
+    [[_PRESS_OLD], _PRESS_NEW, 1],
+    [[_A1E_OPEN_OLD], _A1E_OPEN_NEW, 1],
+    [[_A1E_CLOSE_OLD], _A1E_CLOSE_NEW, 1],
+    [[_NAR_OLD], _NAR_NEW, 1],
+    [[_OFFICE_LOAD_OLD], _OFFICE_LOAD_NEW, 1],
+    [[_OFFICE_WRAP_OLD], _OFFICE_WRAP_NEW, 1],
+    [[_PRESS_LAZY_OLD], _PRESS_LAZY_NEW, 1],
+    [[_TEAM_OLD], _TEAM_NEW, 1],
+    [[_STUDIO_OLD], _STUDIO_NEW, 1],
+    [[_SHARED_OLD], _SHARED_NEW, 1],
+    [[_CAMPUS_OLD], _CAMPUS_NEW, 1],
+    [[_POST_OLD], _POST_NEW, 1],
+    [[_DIGEST_OLD], _DIGEST_NEW, 1],
+]
+
+
+def aplicar_gerenciador(text):
+    """Aplica GERENCIADOR_PATCHES sobre o main v36+coletiva."""
+    for olds, new, want in GERENCIADOR_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+
+def css_only_mapdeps(text):
+    """Fim da rajada: __vite__mapDeps([...]) so com indices de CSS.
+
+    Le a tabela m.f do proprio main; devolve (texto, n_reescritas).
+    Idempotente: lista ja so-CSS nao muda.
+    """
+    m = re.search(r'm\.f=\[(.*?)\]\)', text, re.S)
+    if not m:
+        raise SystemExit('css_only_mapdeps: tabela m.f nao encontrada')
+    assets = json.loads('[' + m.group(1) + ']')
+    changed = 0
+
+    def repl(match):
+        nonlocal changed
+        idx = [int(x) for x in match.group(1).split(',') if x != '']
+        css = [i for i in idx if assets[i].endswith('.css')]
+        if css == idx:
+            return match.group(0)
+        changed += 1
+        return '__vite__mapDeps([' + ','.join(map(str, css)) + '])'
+
+    text = re.sub(r'__vite__mapDeps\(\[([0-9,]*)\]\)', repl, text)
+    return text, changed
+
+MAIN_PATCHES = MAIN_PATCHES + COLETIVA_PATCHES + GERENCIADOR_PATCHES
+
+_patch_main_v36 = patch_main
+def patch_main(path):
+    # Reaplicar sobre main ja v37: as camadas v37 editam dentro do
+    # `new` de patches antigos (A1e, mapDeps), entao o aplicador nao
+    # reconheceria os antigos como aplicados. Completo = pula.
+    _atual = open(path, encoding='utf-8').read()
+    if ('/*WLF_BUILD_v37*/' in _atual and '__wlfSceneSeq' in _atual
+            and '/*v37-coletiva*/' in _atual):
+        print(f'{path}: main ja v37, pulando')
+        return
+    _patch_main_v36(path)
+    text = open(path, encoding='utf-8').read()
+    text, n = css_only_mapdeps(text)
+    if n:
+        open(path, 'w', encoding='utf-8').write(text)
+        print(f'{path}: rajada de modulepreload cortada em {n} listas')
 
 if __name__ == "__main__":
     patch_main(sys.argv[1])
