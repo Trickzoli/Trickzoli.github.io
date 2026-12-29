@@ -1397,6 +1397,54 @@ def _fam_absorb(patches):
                 break
 _fam_absorb(FAM_PATCHES)
 MAIN_PATCHES = MAIN_PATCHES + FAM_PATCHES
+
+# ---- v27 selecao por toque no desenhador de bola parada ----
+# Toque sem arrastar no jogador (ferramenta Mover) seleciona, destaca,
+# troca para Funcao e rola o painel ate a paleta. Tambem corrige o
+# famI fora de escopo no RZn (v26). Remover a soma volta a v26.
+SELECAO_PATCHES = [
+    # campo (ULa): props de selecao
+    (['allowKeeperPass:y=!1,allowKeeperRun:g=!1,defRoles:b,onClickMan:_})'],
+     'allowKeeperPass:y=!1,allowKeeperRun:g=!1,defRoles:b,onClickMan:_,selectedMan:selM=-1,onSelectMan:onSel})', 1),
+    # toque sem arrastar em Mover = selecionar (arrastar continua movendo)
+    (['if(N(null),!Ky(Le,Ae))if(S.which==="ball")'],
+     'if(N(null),S.which==="ours"&&S.i>0&&tN(Le,Ae)<=1.6)onSel?.(S.i);else if(!Ky(Le,Ae))if(S.which==="ball")', 1),
+    # anel de selecao no jogador
+    (['className:`wlf-draw__magnet wlf-splan__ours${te===0?" is-gk":""}${me?" is-carrier":""}${ge?" is-locked":""}${r==="role"&&te>0?" is-rolepick":""}`'],
+     'className:`wlf-draw__magnet wlf-splan__ours${te===0?" is-gk":""}${me?" is-carrier":""}${ge?" is-locked":""}${r==="role"&&te>0?" is-rolepick":""}${te===selM?" is-selected":""}`', 1),
+    # RZn: estado de selecao + refs de rolagem + famInfo (v26 quebrado)
+    (['function RZn({plans:e,onChange:a,men:t,kit:o,cloth:n,known:r,readOnly:i,takers:s,plain:l}){const[c,d]=J.useState(e[0]?.id??null),[u,f]=J.useState("move"),[h,p]=J.useState("man")'],
+     'function RZn({plans:e,onChange:a,men:t,kit:o,cloth:n,known:r,readOnly:i,takers:s,plain:l,famInfo:famI}){const[c,d]=J.useState(e[0]?.id??null),[u,f]=J.useState("move"),[h,p]=J.useState("man"),[selM,setSelM]=J.useState(-1),toolsRef=J.useRef(null),intentRef=J.useRef(null)', 1),
+    (['J.useEffect(()=>{k(null)},[A?.id])'],
+     'J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])', 1),
+    # pai (DZn) passa famInfo ao RZn
+    (['m.jsx(RZn,{plans:p,onChange:L=>y?.(L),readOnly:!y,men:_??n.map(L=>({n:L.n,name:""})),kit:r,cloth:i,takers:h,known:v?.set,'],
+     'm.jsx(RZn,{plans:p,onChange:L=>y?.(L),readOnly:!y,men:_??n.map(L=>({n:L.n,name:""})),kit:r,cloth:i,takers:h,known:v?.set,famInfo:famI,', 1),
+    # campo recebe selecao; selecionar troca p/ Funcao e rola ate a paleta
+    (['defRoles:A.roles,onClickMan:Y})'],
+     'defRoles:A.roles,onClickMan:Y,selectedMan:selM,onSelectMan:xe=>{setSelM(xe),f("role"),setTimeout(()=>toolsRef.current?.scrollIntoView({block:"start",behavior:"smooth"}),60)}})', 1),
+    # atribuir ATACAR rola ate a intencao
+    (['We.forEach((ra,sa)=>{sa!==xe&&ra===ba&&(We[sa]=null)}),F(A.board,We)}'],
+     'We.forEach((ra,sa)=>{sa!==xe&&ra===ba&&(We[sa]=null)}),F(A.board,We),setSelM(xe),ba==="attack"&&We[xe]&&setTimeout(()=>intentRef.current?.scrollIntoView({block:"start",behavior:"smooth"}),80)}', 1),
+    # ancora de rolagem + banner do selecionado junto de Drawing/Funcao
+    (['m.jsx("h3",{className:"t-section",children:w("splan.tools")}),m.jsx(Pl,{label:w("splan.tools"),className:"wlf-draw__grid",children:te.map'],
+     'm.jsx("div",{ref:toolsRef,children:[m.jsx("h3",{className:"t-section",children:w("splan.tools")}),selM>0&&t[selM]?m.jsx("p",{className:"wlf-splan__note",children:`Selecionado: ${le(selM)} — escolha a função abaixo e toque nele no campo.`}):m.jsx("p",{className:"wlf-splan__note",children:"Toque num jogador no campo para selecionar e dar função."})]}),m.jsx(Pl,{label:w("splan.tools"),className:"wlf-draw__grid",children:te.map', 1),
+    # ancora de rolagem da intencao
+    (['t5(A.situation)&&A.roles?.includes("attack")&&m.jsxs(m.Fragment,{children:[m.jsx("span",{className:"wlf-ti__name",title:w("splan.intent.tip")'],
+     't5(A.situation)&&A.roles?.includes("attack")&&m.jsxs("div",{ref:intentRef,style:{display:"flex",flexDirection:"column",gap:"var(--space-2)"},children:[m.jsx("span",{className:"wlf-ti__name",title:w("splan.intent.tip")', 1),
+]
+SELECAO_CSS = """/* WLF v27 selecao no desenhador: alvo de toque maior, anel do
+   selecionado e botoes de ferramenta/paleta com altura de dedo. */
+.wlf-splan__ours::before{content:"";position:absolute;inset:-12px;border-radius:999px}
+.wlf-splan__ours.is-selected{z-index:7}
+.wlf-splan__ours.is-selected::after{content:"";position:absolute;inset:-7px;border-radius:999px;border:3px solid var(--accent,#e11d48);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent,#e11d48) 35%,transparent);pointer-events:none}
+@media (pointer:coarse) and (max-height:560px){
+  .wlf-mobile .wlf-splan .wlf-draw__grid>*{min-height:40px}
+}
+"""
+MAIN_PATCHES = MAIN_PATCHES + SELECAO_PATCHES
+MOBILE_CSS = MOBILE_CSS + SELECAO_CSS
+
 def patch_main(path):
     text = open(path, encoding='utf-8').read()
     for idx, (olds, new, want) in enumerate(MAIN_PATCHES):
