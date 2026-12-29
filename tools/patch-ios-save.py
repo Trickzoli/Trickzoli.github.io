@@ -932,7 +932,105 @@ NOTICIAS_CSS = '''/* WLF v18 — NOTÍCIAS: página de notícias/inbox/feed rola
  }
 }
 '''
-MOBILE_CSS = MOBILE_CSS + ELENCO_CSS + TATICAS_CSS + NOTICIAS_CSS
+V23_CSS = '''/* WLF v23 — MENSAGEM ABERTA + CLASSIFICAÇÃO rolam no celular.
+   Mesma família do Elenco v14/Notícias v18: o scroller previsto
+   (.wlf-shell__content>*) é o div display:contents (caixa 0x0), a
+   .wlf-page encolhe p/ altura útil com overflow:visible e o excedente
+   é cortado pelo overflow:hidden do content.
+   1) Mensagem aberta: detalhe é .wlf-readpane dentro da .wlf-mailpage;
+      a v18 só casava .wlf-page:has(>.wlf-mailpage) (filho direto) e só
+      liberava filhos diretos — mailpage aninhada num wrapper do chunk
+      ou detalhe como primeiro painel (teto de 38dvh da lista) deixava
+      o texto abaixo da dobra inalcançável. Agora a página rola com
+      mailpage em qualquer profundidade e o readpane fica em altura
+      natural. Notícias usam o mesmo readpane: ganham o mesmo conserto.
+   2) Classificação: tabela renderiza (20 linhas ≈586px) mas nasce
+      abaixo da dobra sem scroller; marcador .wlf-lgpick__find (busca
+      país/liga, só nesta tela). Abas irmãs (artilheiros, estatísticas,
+      cartões...) moram na mesma página e rolam junto.
+   3) Irmãs do mesmo padrão: post social aberto (.wlf-postdetail),
+      conversa (.wlf-talkpage), fixtures/liga mundial (.wlf-fx/.wlf-mx,
+      tabelas de grupo .wlf-tournament-tables), coeficientes (.wlf-coef)
+      e seleções (.wlf-nation__body) — mesma cadeia, sem scroller.
+   Reversível sozinha: remover este bloco volta à v22. */
+@media (orientation:landscape) and (max-height:560px){
+ /* páginas que viram o scroller vertical */
+ .wlf-mobile .wlf-page:has(.wlf-mailpage),
+ .wlf-mobile .wlf-page:has(>.wlf-readpane),
+ .wlf-mobile .wlf-page:has(.wlf-lgpick__find),
+ .wlf-mobile .wlf-page:has(>.wlf-talkpage),
+ .wlf-mobile .wlf-page:has(>.wlf-fx),
+ .wlf-mobile .wlf-page:has(>.wlf-mx),
+ .wlf-mobile .wlf-page:has(.wlf-tournament-tables),
+ .wlf-mobile .wlf-page.wlf-coef,
+ .wlf-mobile .wlf-page:has(>.wlf-split.wlf-nation__body){
+  flex:none!important;
+  height:100%!important;
+  min-height:0!important;
+  overflow-y:auto!important;
+  overflow-x:clip!important;
+  touch-action:pan-y;
+  -webkit-overflow-scrolling:touch;
+  overscroll-behavior:contain;
+  padding-bottom:10px;
+ }
+ /* filhos diretos dessas páginas em altura natural */
+ .wlf-mobile .wlf-page:has(.wlf-lgpick__find)>*,
+ .wlf-mobile .wlf-page:has(>.wlf-fx)>*,
+ .wlf-mobile .wlf-page:has(>.wlf-mx)>*,
+ .wlf-mobile .wlf-page:has(.wlf-tournament-tables)>*,
+ .wlf-mobile .wlf-page.wlf-coef>*,
+ .wlf-mobile .wlf-page:has(>.wlf-split.wlf-nation__body)>*{
+  flex:none!important;
+  height:auto!important;
+  min-height:0!important;
+  max-height:none!important;
+  overflow:visible!important;
+ }
+ /* mailpage aninhada e detalhe da mensagem/notícia em altura natural,
+    inclusive readpane como primeiro painel (vence o teto de 38dvh
+    pensado para a lista, que continua com scroller próprio) */
+ .wlf-mobile .wlf-page .wlf-mailpage{
+  flex:none!important;
+  height:auto!important;
+  min-height:0!important;
+  max-height:none!important;
+  overflow:visible!important;
+  grid-template-rows:none!important;
+ }
+ .wlf-mobile .wlf-mailpage>.wlf-panel.wlf-readpane,
+ .wlf-mobile .wlf-mailpage>.wlf-panel.wlf-readpane>.wlf-panel__body.wlf-readpane__body,
+ .wlf-mobile .wlf-readpane :is(.wlf-letter,.wlf-maildoc,.wlf-maildoc__body,
+   .wlf-decision,.wlf-lettertext){
+  flex:none!important;
+  height:auto!important;
+  min-height:0!important;
+  max-height:none!important;
+  overflow:visible!important;
+ }
+ /* post social aberto e conversa: miolo em altura natural */
+ .wlf-mobile .wlf-social__main>*,
+ .wlf-mobile .wlf-page>.wlf-talkpage,
+ .wlf-mobile .wlf-talkpage__body{
+  flex:none!important;
+  height:auto!important;
+  min-height:0!important;
+  max-height:none!important;
+  overflow:visible!important;
+ }
+ /* dedo sobre o conteúdo também rola a página */
+ .wlf-mobile :is(.wlf-readpane,.wlf-readpane__head,.wlf-readpane__body,
+   .wlf-readpane__foot,.wlf-letter,.wlf-maildoc,.wlf-decision,
+   .wlf-lettertext,.wlf-postdetail,.wlf-postdetail__text,
+   .wlf-talkpage,.wlf-talkpage__body){
+  touch-action:pan-y!important;
+ }
+ .wlf-mobile .wlf-page:has(.wlf-lgpick__find) .wlf-table :is(tr,td,th){
+  touch-action:pan-y!important;
+ }
+}
+'''
+MOBILE_CSS = MOBILE_CSS + ELENCO_CSS + TATICAS_CSS + NOTICIAS_CSS + V23_CSS
 ENTRADA_BOOT_OLD = "await import('/assets/index-DfLvwi3l.js');aviso.remove()"
 ENTRADA_BOOT_NEW = "await import('/assets/index-DfLvwi3l.js');await wlfPreload3D(aviso)"
 ENTRADA_ANCHOR_OLD = "document.body.append(aviso);"
