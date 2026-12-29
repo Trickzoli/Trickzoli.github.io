@@ -3687,6 +3687,311 @@ def aplicar(text):
 MAIN_PATCHES = MAIN_PATCHES + GESTO_PATCHES
 MOBILE_CSS = MOBILE_CSS + GESTO_CSS
 
+# ---- v36: abertura de partida serializada ----
+#!/usr/bin/env python3
+"""WLF v36 — frente-partida: abertura de partida serializada.
+
+Sintoma (Patrick, iPhone 13 paisagem): clicar em passar/próximo jogo
+no calendário trava e fecha antes de iniciar a primeira partida.
+
+O que a v35 ainda fazia em PARALELO nesse caminho (main v35):
+  - Cs (preparar próximo jogo): OS() disparado sem await JUNTO com
+    prepareNextMatchInSlices() — parse dos chunks da partida
+    (LiveMatchModal+deps ~836KB, view, Commentator) competindo com a
+    simulação fatiada do mundo.
+  - _0 (abrir a partida): Promise.all([OS(), GGn()]) — flush/espera
+    do save worker junto com o parse dos módulos; e o autosave por
+    timer podia disparar no meio do carregamento.
+  - OS: etapas sequenciais, mas SEM timeout — chunk que pendura
+    pendura a abertura (watch/stands/cerimônia idem, via finally).
+  - Kd (simulação rápida): cWe() sem evict, sem pausa, sem timeout.
+
+Correção (só mobile bT(); desktop = caminho original):
+  1. __wlfMatchSeq: executor de etapas um-a-um com pausa p/ GC,
+     timeout por etapa, teto total, botão de escape e cartão de
+     etapas honesto em pt-BR (progresso = etapas concluídas/total,
+     sem timer falso). Etapa que estoura NÃO empilha a próxima em
+     cima do import em voo (resto é pulado e carrega sob demanda,
+     como na pré-carga v11); etapa que falha degrada só ela, salvo
+     abortOnError. Nunca lança, nunca tela eterna.
+  2. Cs: sem OS() em paralelo; evict agressivo antes de preparar e
+     evict+pausa depois da simulação, antes de devolver o hub.
+  3. _0: salvar (só se o gate de dias do autosave estiver devido —
+     flushSave(!1) + espera do save worker GGn) -> pausa -> evict ->
+     tela da partida (cWe) -> abre a tela (f(!0)) -> só então, em
+     cadeia de fundo com o mesmo cartão, 3D (rSe) e comentários
+     (Inr), qualidade final cheia, sem travar a abertura. Escape/
+     timeout abre a tela pelo caminho antigo (Suspense carrega sob
+     demanda); rejeição do cWe mantém o fallback existente
+     (playMatchWithoutScreen/playBannedMatchInSlices).
+  4. Kd: evict+pausa, cWe com timeout/escape, mesma cadeia de fundo.
+  5. $0 (avançar no calendário): evict agressivo antes de caminhar
+     quando o destino alcança o dia do próximo jogo do usuário.
+  6. OS: mesmas etapas de sempre, agora com timeout por etapa e
+     teto total — quem espera no finally sempre é liberado.
+
+Limites honestos: workers pesados e faces da partida nascem dentro
+do chunk LiveMatchModal (não patchável pelo deploy main+entrada+css).
+O gate global de workers da v10 NÃO é reintroduzido (a v11 o removeu
+de propósito: workers nativos, serialização é por etapas). Aqui a
+serialização garante que save, simulação, parse de módulos e mount
+da tela não coincidem; dentro do modal, quem manda é o chunk.
+Mod normal (fotos/escudos sob demanda do próprio jogo), qualidade
+cheia (adiar sim, rebaixar não), autosave por dias intacto, formato
+de save intacto. Reversão: retirar a soma PARTIDA_PATCHES.
+"""
+
+# ------------------------------------------------------------- P1 helper
+_HELPER_OLD = 'globalThis.__wlfYield=ms=>new Promise(r=>setTimeout(r,ms));'
+
+HELPER_JS = r'''
+;/*v36-partida*/globalThis.__wlfMatchSeq=(()=>{let token=0;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function overlay(title,steps,escapeLabel,onEscape,bg){try{
+if(typeof document==="undefined"||!document.body)return null;
+document.getElementById("wlf-matchload")?.remove();
+const el=document.createElement("div");el.id="wlf-matchload";
+el.setAttribute("role","status");el.setAttribute("aria-live","polite");
+el.style.cssText=(bg?"position:fixed;left:6px;bottom:14px;pointer-events:none;opacity:.94;":"position:fixed;left:50%;bottom:14px;transform:translateX(-50%);")+"z-index:99980;background:rgba(8,14,24,.94);color:#fff;border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:10px 14px;font:600 13px/1.4 system-ui,sans-serif;min-width:min(340px,88vw);max-width:88vw;box-shadow:0 10px 30px rgba(0,0,0,.45)";
+const t=document.createElement("div");t.textContent=title;el.append(t);
+const rows=steps.map(s=>{const r=document.createElement("div");
+r.style.cssText="opacity:.65;font-weight:500;display:flex;justify-content:space-between;gap:12px";
+const a=document.createElement("span");a.textContent=s.label;
+const b=document.createElement("span");b.textContent="aguardando";
+r.append(a,b);el.append(r);return{r,b}});
+const bar=document.createElement("div");
+bar.style.cssText="height:5px;border-radius:99px;background:rgba(255,255,255,.18);margin-top:8px;overflow:hidden";
+const fill=document.createElement("div");
+fill.style.cssText="height:100%;width:0%;background:#46ce8c;border-radius:99px;transition:width .3s";
+bar.append(fill);el.append(bar);
+const btn=document.createElement("button");btn.type="button";
+btn.textContent=escapeLabel;
+btn.style.cssText="pointer-events:auto;margin-top:8px;padding:7px 14px;border-radius:99px;cursor:pointer;border:1px solid rgba(255,255,255,.35);background:transparent;color:#e7f7fa;font:600 12px system-ui,sans-serif";
+btn.addEventListener("click",onEscape);el.append(btn);
+document.body.append(el);
+const label={carregando:"carregando…",pronto:"pronto",
+demorou:"demorou — seguindo",falhou:"falhou — seguindo",pulado:"pulado"};
+return{set(i,state,done,total){try{
+rows[i].b.textContent=label[state]||state;
+rows[i].r.style.opacity=state==="carregando"?"1":".75";
+fill.style.width=(total?Math.round(100*done/total):100)+"%"}catch{}},
+remove(){try{el.remove()}catch{}}}}catch{return null}}
+return async(steps,opts={})=>{const my=++token;
+const deadline=Date.now()+(opts.cap||45000);let escaped=false;
+const doEscape=()=>{escaped=true};
+try{opts.onEscapeReady?.(doEscape)}catch{}
+const ui=opts.overlay===false?null:overlay(
+opts.title||"Preparando a partida",steps,
+opts.escape||"Abrir sem esperar",doEscape,opts.bg);
+const results=[];let done=0,stop=false;
+const mark=(i,state)=>{try{opts.onStep?.(i,state,steps[i])}catch{}
+if(my===token)ui?.set(i,state,done,steps.length)};
+try{for(let i=0;i<steps.length;i++){const s=steps[i];
+if(stop||escaped||Date.now()>=deadline){
+results.push({status:"skipped"});
+done++;mark(i,"pulado");continue}
+mark(i,"carregando");
+const budget=Math.max(1,Math.min(s.timeout||20000,deadline-Date.now()));
+let timer=0;
+const race=new Promise(res=>{
+timer=setTimeout(()=>res({status:"timeout"}),budget)});
+const work=Promise.resolve().then(()=>s.run()).then(
+v=>({status:"fulfilled",value:v}),
+e=>({status:"rejected",reason:e}));
+const esc=new Promise(res=>{const iv=setInterval(()=>{
+if(escaped||(opts.bg&&my!==token)){clearInterval(iv);
+res({status:"escaped"})}},120);
+work.then(()=>clearInterval(iv));race.then(()=>clearInterval(iv))});
+const r=await Promise.race([work,race,esc]);clearTimeout(timer);
+results.push(r);done++;
+mark(i,r.status==="fulfilled"?"pronto":
+r.status==="timeout"?"demorou":
+r.status==="escaped"?"pulado":"falhou");
+if(r.status==="escaped")stop=true;
+else if(r.status==="timeout"&&!s.continueOnTimeout)stop=true;
+else if(r.status==="rejected"&&s.abortOnError)stop=true;
+if(!stop&&s.pause)await sleep(s.pause);
+}}catch(e){while(results.length<steps.length)
+results.push({status:"rejected",reason:e})}
+finally{if(my===token){await sleep(opts.hold??350);ui?.remove()}}
+return results}})();
+'''
+
+_HELPER_NEW = _HELPER_OLD + HELPER_JS
+
+# ------------------------------------------------------------- P2 OS
+_OS_OLD = (
+    'OS=()=>bT()?(async()=>{fe.evictTransientCaches(!0);'
+    'await __wlfYield(200);'
+    'globalThis.__wlfProgOn&&__wlfProg(2,"Carregando a partida…",'
+    '"Preparando a partida");'
+    'const a=await Promise.allSettled([cWe()]);await __wlfYield(120);'
+    'globalThis.__wlfProgOn&&__wlfProg(3,"Montando o estádio da partida…",'
+    '"Preparando a partida");'
+    'const b=await Promise.allSettled([rSe()]);await __wlfYield(80);'
+    'const c=await Promise.allSettled([Inr()]);return[a[0],b[0],c[0]]})()'
+    ':Promise.allSettled([cWe(),rSe(),Inr()])'
+)
+_OS_NEW = (
+    '/*v36-partida*/OS=()=>bT()?__wlfMatchSeq(['
+    '{label:"Liberando memória",run:async()=>{'
+    'fe.evictTransientCaches(!0);await __wlfYield(200)},'
+    'timeout:5e3,pause:100,continueOnTimeout:!0},'
+    '{label:"Carregando a tela da partida",run:()=>{'
+    'globalThis.__wlfProgOn&&__wlfProg(2,"Carregando a partida…",'
+    '"Preparando a partida");return cWe()},timeout:2e4,pause:150},'
+    '{label:"Carregando o 3D da partida",run:()=>{'
+    'globalThis.__wlfProgOn&&__wlfProg(3,"Montando o estádio da partida…",'
+    '"Preparando a partida");return rSe()},timeout:2e4,pause:100},'
+    '{label:"Carregando os comentários",run:()=>Inr(),timeout:12e3,pause:0}'
+    '],{overlay:!1,cap:55e3,hold:0}).then(r=>[r[1],r[2],r[3]])'
+    ':Promise.allSettled([cWe(),rSe(),Inr()])'
+)
+
+# ------------------------------------------------------------- P3 _0
+_FALLBACK = (
+    'R3(ie.reason,"matchScreenLoad"),Ej();let Pe=!1;'
+    'return await Eq(async()=>{Pe=fe.touchlineBanned()'
+    '?!!await fe.playBannedMatchInSlices()'
+    ':fe.playMatchWithoutScreen()},"matchScreenLoad")'
+    '&&Pe&&ii(w("crash.matchScreen"),!1),!1'
+)
+_0_OLD = (
+    '_0=async()=>{bT()&&__wlfProg(1,"Liberando memória…",'
+    '"Preparando a partida");'
+    'const[[ie]]=await Promise.all([OS(),GGn()]);'
+    'bT()&&(__wlfProg(4,"Abrindo a partida…","Preparando a partida"),'
+    'setTimeout(()=>__wlfProg(0),700));'
+    'if(ie.status==="rejected"){' + _FALLBACK + '}'
+    'return fe.evictTransientCaches(!0),f(!0),!0}'
+)
+_BG_CHAIN = (
+    '__wlfMatchSeq(['
+    '{label:"Carregando o 3D da partida",run:()=>rSe(),'
+    'timeout:2e4,pause:200},'
+    '{label:"Carregando os comentários",run:()=>Inr(),timeout:12e3,pause:0}'
+    '],{title:"Partida aberta — terminando de preparar",cap:35e3,'
+    'escape:"Fechar aviso",bg:!0,hold:600})'
+)
+_0_NEW = (
+    '/*v36-partida*/_0=async()=>{'
+    'if(!bT()){const[[ie]]=await Promise.all([OS(),GGn()]);'
+    'if(ie.status!=="rejected")return fe.evictTransientCaches(!0),f(!0),!0;'
+    + _FALLBACK + '}'
+    'try{__wlfProg(0);fe.holdSavesForMoment(!0)}catch{}'
+    'const res=await __wlfMatchSeq(['
+    '{label:"Conferindo o salvamento",run:async()=>{'
+    'try{if(fe.autosaveDue?.())await fe.flushSave(!1)}catch{}'
+    'await GGn()},timeout:2e4,pause:250,continueOnTimeout:!0},'
+    '{label:"Liberando memória",run:async()=>{'
+    'fe.evictTransientCaches(!0);await __wlfYield(200)},'
+    'timeout:5e3,pause:150,continueOnTimeout:!0},'
+    '{label:"Carregando a tela da partida",run:()=>cWe(),'
+    'timeout:2e4,pause:200,abortOnError:!0}'
+    '],{title:"Preparando a partida",cap:45e3,'
+    'escape:"Abrir sem esperar",hold:0});'
+    'const ie=res[2]||{status:"skipped"};'
+    'if(ie.status==="rejected"){' + _FALLBACK + '}'
+    'fe.evictTransientCaches(!0),f(!0);'
+    'ie.status==="fulfilled"&&' + _BG_CHAIN + ';'
+    'return!0}'
+)
+
+# ------------------------------------------------------------- P4 Cs
+_CS_OLD = (
+    'Cs=async()=>{if(Lo.current)return!1;Lo.current=!0;'
+    'const ie=fe.currentDate();mIe(),'
+    'io({from:ie,to:ie,date:ie,title:w("ui.preparingWorld"),match:!0}),'
+    'OS(),await Are();'
+    'try{return await Eq(()=>fe.prepareNextMatchInSlices(),"openMatch",!0)'
+    '?!Sn(fe.getState())&&!!fe.nextUserMatch():!1}'
+    'finally{io(null),Lo.current=!1}}'
+)
+_CS_NEW = (
+    '/*v36-partida*/Cs=async()=>{if(Lo.current)return!1;Lo.current=!0;'
+    'const ie=fe.currentDate();mIe(),'
+    'io({from:ie,to:ie,date:ie,title:w("ui.preparingWorld"),match:!0}),'
+    'bT()&&fe.evictTransientCaches(!0),await Are();'
+    'try{const ok=await Eq(()=>fe.prepareNextMatchInSlices(),'
+    '"openMatch",!0);'
+    'if(ok&&bT()){fe.evictTransientCaches(!0);await __wlfYield(250)}'
+    'return ok?!Sn(fe.getState())&&!!fe.nextUserMatch():!1}'
+    'finally{io(null),Lo.current=!1}}'
+)
+
+# ------------------------------------------------------------- P5 Kd
+_KD_OLD = (
+    'Kd=(ie="FLOW",Pe="full")=>{if(tl()||Lo.current)return;'
+    'Lo.current=!0,g(ie),_(Pe),Ej();const ma=F?.kind==="youth";'
+    'cWe().catch(()=>{}).finally(()=>{Lo.current=!1,p(!0),Ia(!1),'
+    'da(null),ot(!1),O(null),ma?x(!0):f(!0)})}'
+)
+_KD_NEW = (
+    '/*v36-partida*/Kd=(ie="FLOW",Pe="full")=>{'
+    'if(tl()||Lo.current)return;'
+    'Lo.current=!0,g(ie),_(Pe),Ej();const ma=F?.kind==="youth";'
+    'const abrir=res=>{Lo.current=!1,p(!0),Ia(!1),da(null),ot(!1),'
+    'O(null),ma?x(!0):f(!0);'
+    'res?.[1]?.status==="fulfilled"&&' + _BG_CHAIN + '};'
+    'bT()?__wlfMatchSeq(['
+    '{label:"Liberando memória",run:async()=>{'
+    'fe.evictTransientCaches(!0);await __wlfYield(200)},'
+    'timeout:5e3,pause:150,continueOnTimeout:!0},'
+    '{label:"Carregando a tela da partida",run:()=>cWe(),'
+    'timeout:2e4,pause:200}'
+    '],{title:"Preparando a partida",cap:35e3,'
+    'escape:"Abrir sem esperar",hold:0}).then(abrir,()=>abrir(null))'
+    ':cWe().catch(()=>{}).finally(()=>abrir(null))}'
+)
+
+# ------------------------------------------------- P6 $0 evict pré-avanço
+_ADV_OLD = 'rt>ma&&(mIe(),io({from:ma,to:rt,date:ma,'
+_ADV_NEW = (
+    'rt>ma&&(bT()&&fe.nextUserMatch()?.date<=rt&&'
+    'fe.evictTransientCaches(!0),/*v36-partida*/mIe(),'
+    'io({from:ma,to:rt,date:ma,'
+)
+
+PARTIDA_PATCHES = [
+    [[_HELPER_OLD], _HELPER_NEW, 1],
+    [[_OS_OLD], _OS_NEW, 1],
+    [[_0_OLD], _0_NEW, 1],
+    [[_CS_OLD], _CS_NEW, 1],
+    [[_KD_OLD], _KD_NEW, 1],
+    [[_ADV_OLD], _ADV_NEW, 1],
+]
+
+
+def aplicar(text):
+    """Aplica PARTIDA_PATCHES sobre o main v35 (idempotente)."""
+    for olds, new, want in PARTIDA_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+A3_MAPDEPS = [
+    (['const cWe=()=>pe(()=>import("./LiveMatchModal-D3O0stCa.js"),__vite__mapDeps([121,110,122,28,11,16,8,7,1,2,9,3,67,45,68,114,6,12,19,18,87,92,123]))'],
+     'const cWe=()=>pe(()=>import("./LiveMatchModal-D3O0stCa.js"),__vite__mapDeps([68,123]))',
+     1),
+    (['Inr=()=>pe(()=>import("./Commentator-BTghuqFF.js").then(e=>e.a),__vite__mapDeps([19,1,2,18]))'],
+     'Inr=()=>pe(()=>import("./Commentator-BTghuqFF.js").then(e=>e.a),[])',
+     1),
+    (['const a=await pe(()=>import("./stage-DzRMlpzf.js"),__vite__mapDeps([26,1,2,11,12,16,8,7,9,3,15,10,17,4,18,27,5,28]))'],
+     'const a=await pe(()=>import("./stage-DzRMlpzf.js"),[])',
+     1),
+]
+
+
+PARTIDA_PATCHES = PARTIDA_PATCHES + A3_MAPDEPS
+
+MAIN_PATCHES = MAIN_PATCHES + PARTIDA_PATCHES
+
 def patch_main(path):
     text = open(path, encoding='utf-8').read()
     for idx, (olds, new, want) in enumerate(MAIN_PATCHES):
@@ -3733,7 +4038,7 @@ def patch_main(path):
 #
 # Opcional, recomendado: embutir o marcador exato da build no main,
 # somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
-#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v35*/function hb(e,a=!1){", 1]]
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v36*/function hb(e,a=!1){", 1]]
 # (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
 # aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
 
@@ -3776,7 +4081,7 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v35";
+const WLF_BUILD = "v36";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
@@ -4012,7 +4317,7 @@ def patch_entrada_v29(text):
 V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
 
 V29_MAIN_PATCHES = [
-  [["function hb(e,a=!1){"], "/*WLF_BUILD_v35*/function hb(e,a=!1){", 1],
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v36*/function hb(e,a=!1){", 1],
   [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
   [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
     "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
