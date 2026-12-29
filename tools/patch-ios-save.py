@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WLF v22 base.players (2026-12-28) sobre a v21: camada L9 revertivel
+"""WLF v29 cache/PWA + render FUNCOES (2026-12-29) sobre a v28: ver camada V29 no fim.\n\n--- historico ---\nWLF v22 base.players (2026-12-28) sobre a v21: camada L9 revertivel
 (remover ENXUTA_PATCHES_L9 volta a v21). Erro exato no iPhone ao clicar
 "Comecar com este clube": undefined is not an object (evaluating
 'base.players') em lvn, base=ownWorldFiles.abilityProfiles undefined
@@ -1483,6 +1483,327 @@ def patch_main(path):
         text = text.replace(found[0], new)
         print(f'{path}: patch aplicado')
     open(path, 'w', encoding='utf-8').write(text)
+
+
+# ---- v29 cache/PWA + renderizacao FUNCOES ----
+# Causa: SW serve /assets/* force-cache e o main mantem o mesmo nome
+# entre deploys -> PWA roda main antigo para sempre (FUNCOES v28 nao
+# aparecia). Cura no entrada (auto-cura 1x/build, sem tocar
+# save/IDB/OPFS) + badge "WLF v29" + marcador no main.
+# Render: flex:none nos filhos do form, seletor 38px de verdade,
+# reset de rolagem ao trocar de plano. Remover as somas volta a v28.
+# WLF v29 — frente CACHE/PWA: integracao no tools/patch-ios-save.py
+# (a partir do patch-ios-save-v28-fix.py). NAO e um arquivo novo servido
+# ao jogo: o coordenador cola este bloco no patch e chama
+# patch_entrada_v29(text) dentro de patch_entrada(), DEPOIS do loop
+# PERF_PATCHES_ENTRADA e ANTES do open(path, "w") final.
+#
+# Por que ali: patch_entrada() trunca o entrada a partir de
+# "const landscape" e substitui pelo ENTRADA_UX; tudo da v29 fica ANTES
+# desse marcador (boot), entao sobrevive a re-execucoes do patch.
+# Idempotente: se o marcador WLF_BUILD ja esta no texto, nao mexe.
+# Reversao: remover a chamada (e o MOBILE_CSS + V29_CSS) e redeployar.
+#
+# Opcional, recomendado: embutir o marcador exato da build no main,
+# somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v29*/function hb(e,a=!1){", 1]]
+# (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
+# aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
+
+V29_ENTRADA = r'''
+// WLF v29 — frente CACHE/PWA: auto-cura do cache HTTP do main (entrada.js).
+//
+// Problema (auditoria.md): o SW serve /assets/* com cache:"force-cache"
+// (cache HTTP mesmo vencido, para sempre) e o main mantem o mesmo nome
+// hasheado entre deploys (main-QO8AsoDG.js editado em lugar pelo patch).
+// Resultado: entrada novo (shell network-first) + main velho para sempre.
+// Cache-bust por query (main.js?v=29) NAO serve: os chunks lazy importam
+// "./main-QO8AsoDG.js" plain e carregariam uma segunda copia stale.
+//
+// Cura, 1x por build, antes do ensurePrivateGame():
+//  1. Se ha SW controlando a pagina: desregistra e recarrega 1x
+//     (guard em sessionStorage). Desregistrar NAO apaga OPFS (pacote/mod),
+//     IndexedDB (save) nem localStorage — so tira o interceptador.
+//  2. Sem SW controlando, busca as URLs PLAIN com cache:"reload":
+//     index + mobile.css + main. Isso ignora o cache HTTP (inclusive a
+//     entrada "immutable" de 1 ano vinda do fallback OPFS) e ATUALIZA a
+//     entrada do cache HTTP sob a URL plain. Depois o boot normal
+//     re-registra o SW e o force-cache dele passa a servir os bytes novos.
+//  3. Confere um marcador da build no stream do main (sem guardar os
+//     20 MB em RAM: leitura em fluxo, so o rabo de sobreposicao fica).
+//     Sem marcador ou sem rede: NAO marca a build como vista, o jogo abre
+//     na versao antiga (OPFS) e tenta de novo numa proxima abertura
+//     (throttle de 1 h apos falha, para nao recarregar a cada abertura
+//     offline).
+//  4. Badge discreto "WLF v29" no canto (wlfBuildBadge, chamado apos o
+//     import do index) para o Patrick/coordenador saberem qual build
+//     esta rodando de verdade no aparelho.
+//
+// NUNCA apaga IndexedDB/OPFS/save. A unica limpeza e Cache Storage
+// (caches.*), que o SW atual nem usa — feita so por higiene na cura.
+// Reversao: remover a camada V29 do patch (integracao.py) e redeployar;
+// o marcador localStorage wlf.build fica inerte.
+//
+// A cada release futura: trocar WLF_BUILD (ex.: "v30") e, idealmente,
+// o coordenador embutir o comentario /*WLF_BUILD_v30*/ no main via
+// MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
+// enquanto a secao FUNCOES existir no main.
+
+const WLF_BUILD = "v29";
+const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
+const WLF_HEAL_URLS = [
+  "/assets/index-DfLvwi3l.js",
+  "/mobile.css",
+  "/assets/main-QO8AsoDG.js", // por ultimo: e ele que carrega o marcador
+];
+const WLF_HEAL_FAIL_THROTTLE_MS = 60 * 60 * 1000;
+
+function wlfBuildSeen() {
+  try { return localStorage.getItem("wlf.build"); } catch { return null; }
+}
+
+// Le o corpo em fluxo descartando os bytes (atualiza o cache HTTP sem
+// segurar 20 MB em RAM) e procura os marcadores com sobreposicao de rabo.
+async function wlfReloadFetch(url, aviso, markers) {
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 180000) : 0;
+  try {
+    const res = await fetch(url, { cache: "reload", signal: ctrl?.signal });
+    if (!res.ok) throw Error(url + " HTTP " + res.status);
+    const total = Number(res.headers?.get?.("content-length")) || 0;
+    let done = 0, found = !markers?.length, tail = "", lastShown = -1;
+    const decoder = markers?.length ? new TextDecoder() : null;
+    const scan = (text) => {
+      if (found || !text) return;
+      const hay = tail + text;
+      if (markers.some((m) => hay.includes(m))) found = true;
+      tail = hay.slice(-64);
+    };
+    if (res.body?.getReader) {
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done: fim, value } = await reader.read();
+        if (fim) break;
+        done += value.byteLength;
+        if (decoder && !found) scan(decoder.decode(value, { stream: true }));
+        if (aviso && total > 1024 * 1024) {
+          const pct = Math.floor((100 * done) / total);
+          if (pct !== lastShown && pct % 5 === 0) {
+            lastShown = pct;
+            aviso.textContent =
+              "Atualizando o jogo (" + WLF_BUILD + ")… " + pct + "%";
+          }
+        }
+      }
+      if (decoder && !found) scan(decoder.decode());
+    } else {
+      const buf = await res.arrayBuffer();
+      if (decoder) scan(decoder.decode(buf));
+    }
+    return found;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function wlfHealCache(aviso) {
+  // SW novo no futuro: pede update a cada abertura e ao voltar ao app,
+  // sem recarregar a pagina (o SW atual ja faz skipWaiting+claim; a
+  // proxima abertura usa o SW novo). Nao bloqueia o boot.
+  try {
+    const sw = navigator.serviceWorker;
+    if (sw?.getRegistration) {
+      const pedir = () =>
+        sw.getRegistration().then((r) => r?.update?.()).catch(() => {});
+      pedir();
+      let ultimo = Date.now();
+      document.addEventListener?.("visibilitychange", () => {
+        if (document.visibilityState === "visible" &&
+            Date.now() - ultimo > 5 * 60 * 1000) {
+          ultimo = Date.now();
+          pedir();
+        }
+      });
+    }
+  } catch {}
+
+  if (wlfBuildSeen() === WLF_BUILD) return;
+
+  const guardKey = "wlf.heal." + WLF_BUILD;
+  let guard = null;
+  try { guard = sessionStorage.getItem(guardKey); } catch {}
+
+  if (!guard) {
+    let falhouEm = 0;
+    try { falhouEm = Number(localStorage.getItem("wlf.heal.fail")) || 0; } catch {}
+    if (Date.now() - falhouEm < WLF_HEAL_FAIL_THROTTLE_MS) return;
+  }
+
+  const controlado = !!navigator.serviceWorker?.controller;
+  if (controlado && !guard) {
+    // Tira o interceptador e recarrega 1x. OPFS/IndexedDB/save intactos:
+    // unregister() nao apaga armazenamento nenhum da origem.
+    try { sessionStorage.setItem(guardKey, "1"); } catch {}
+    if (aviso) aviso.textContent = "Atualizando o jogo (" + WLF_BUILD + ")…";
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+    } catch {}
+    location.reload();
+    await new Promise(() => {}); // nao segue o boot nesta pagina
+    return;
+  }
+
+  // Sem SW controlando: refresh das URLs plain direto no cache HTTP.
+  try {
+    if (aviso) aviso.textContent = "Atualizando o jogo (" + WLF_BUILD + ")…";
+    // Higiene apenas: o SW atual nao usa Cache Storage (auditoria.md).
+    // Save e IndexedDB, pacote/mod e OPFS — nada disso e tocado aqui.
+    try {
+      if (typeof caches !== "undefined") {
+        for (const nome of await caches.keys()) await caches.delete(nome);
+      }
+    } catch {}
+    let marcadorOk = false;
+    for (const url of WLF_HEAL_URLS) {
+      const ehMain = url.endsWith("main-QO8AsoDG.js");
+      const achou = await wlfReloadFetch(
+        url, aviso, ehMain ? WLF_BUILD_MARKERS : null);
+      if (ehMain) marcadorOk = achou;
+    }
+    if (!marcadorOk) throw Error("marcador da build nao encontrado no main");
+    try {
+      localStorage.setItem("wlf.build", WLF_BUILD);
+      localStorage.removeItem("wlf.heal.fail");
+      sessionStorage.removeItem(guardKey);
+    } catch {}
+    if (aviso) aviso.textContent = "Carregando clubes e transmissões…";
+  } catch (e) {
+    // Offline ou main ainda antigo no servidor: abre o jogo como esta
+    // (OPFS) e tenta de novo depois do throttle. Nunca trava a abertura.
+    try {
+      localStorage.setItem("wlf.heal.fail", String(Date.now()));
+      sessionStorage.removeItem(guardKey);
+    } catch {}
+    if (aviso) aviso.textContent = "Carregando clubes e transmissões…";
+  }
+}
+
+
+function wlfSplanTopo() {
+  try {
+    var forms = document.querySelectorAll(".wlf-mobile .wlf-splan__side .wlf-splan__form");
+    forms.forEach(function (f) {
+      if (!f.dataset.wlfTopo) {
+        f.dataset.wlfTopo = "1";
+        f.scrollTop = 0;
+        requestAnimationFrame(function () { f.scrollTop = 0; });
+      }
+    });
+  } catch {}
+}
+try {
+  new MutationObserver(function () { wlfSplanTopo(); })
+    .observe(document.documentElement, { childList: true, subtree: true });
+} catch {}
+
+function wlfBuildBadge() {
+  try {
+    if (document.getElementById("wlf-build-badge")) return;
+    const d = document.createElement("div");
+    d.id = "wlf-build-badge";
+    d.textContent = "WLF " + WLF_BUILD;
+    d.title = "Build do jogo rodando neste aparelho";
+    // Estilo inline de proposito: nao depende do mobile.css (que pode
+    // ser justamente o arquivo stale). mobile-v29.css traz o mesmo
+    // visual como camada, para quem preferir manter no CSS.
+    d.style.cssText =
+      "position:fixed;left:6px;z-index:99990;pointer-events:none;" +
+      "bottom:calc(env(safe-area-inset-bottom,0px) + 6px);" +
+      "font:600 10px system-ui,sans-serif;letter-spacing:.04em;" +
+      "color:#e7f7fa;opacity:.55;background:rgba(13,23,31,.55);" +
+      "padding:2px 6px;border-radius:999px";
+    document.body.append(d);
+    globalThis.__wlfBuild = WLF_BUILD;
+  } catch {}
+}
+'''
+
+V29_CSS = r'''
+/* WLF v29 — frente CACHE/PWA (fragmento ADITIVO: colar no FIM do
+   MOBILE_CSS do patch, como as camadas anteriores).
+   Badge de build criado pelo entrada (wlfBuildBadge). O entrada ja
+   aplica o mesmo visual inline, porque o mobile.css pode ser o arquivo
+   stale; este bloco e a versao mantida em CSS e vence o inline apenas
+   onde usar !important — aqui, so reforca posicao/seguranca em paisagem
+   baixa sem mudar o desenho. */
+#wlf-build-badge {
+  position: fixed !important;
+  left: 6px !important;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 6px) !important;
+  z-index: 99990 !important;
+  pointer-events: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+'''
+
+# MOBILE_CSS = MOBILE_CSS + V29_CSS   # junto das outras somas de CSS
+
+
+def patch_entrada_v29(text):
+    if "const WLF_BUILD" in text:
+        print("entrada: camada v29 cache ja presente, pulando")
+        return text
+    boot_old = "try{\nawait ensurePrivateGame();"
+    boot_new = V29_ENTRADA + "\nawait wlfHealCache(aviso);\n" + boot_old
+    if text.count(boot_old) != 1:
+        raise SystemExit(
+            f"entrada: ancora de boot v29 achou {text.count(boot_old)}x")
+    text = text.replace(boot_old, boot_new)
+    import_old = (
+        "aviso.textContent='Preparando o jogo…';\n"
+        "await import('/assets/index-DfLvwi3l.js');"
+        "await wlfPreload3D(aviso)")
+    import_new = (
+        "aviso.textContent='Preparando o jogo…';\n"
+        "await import('/assets/index-DfLvwi3l.js');"
+        "wlfBuildBadge();wlfSplanTopo();await wlfPreload3D(aviso)")
+    if text.count(import_old) != 1:
+        raise SystemExit(
+            f"entrada: ancora de import v29 achou {text.count(import_old)}x")
+    text = text.replace(import_old, import_new)
+    print("entrada: camada v29 cache aplicada")
+    return text
+
+
+# Chamada dentro de patch_entrada(), depois do loop PERF_PATCHES_ENTRADA:
+#     text = patch_entrada_v29(text)
+#     open(path, "w", encoding="utf-8").write(text)
+
+
+V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
+
+V29_MAIN_PATCHES = [
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v29*/function hb(e,a=!1){", 1],
+  [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
+  [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
+    "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
+  [['m.jsxs(Ac,{className:"wlf-splan__form",children:[!i&&m.jsxs(m.Fragment,{children:[__funcoes,'],
+    'm.jsxs(Ac,{ref:formRef,className:"wlf-splan__form",children:[!i&&m.jsxs(m.Fragment,{children:[__funcoes,', 1],
+]
+V29B_CSS = '\n/* v29b mobile: FUNCOES visivel de primeira no shell mobile.\n   Painel direito mais largo, secao em 2 colunas compactas (12 linhas\n   viram 6), filhos sem encolher, topo alcancavel. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan{\n    grid-template-columns:158px minmax(0,1fr) 252px!important;\n  }\n  .wlf-mobile .wlf-splan__form{scroll-behavior:auto}\n  .wlf-mobile .wlf-splan__roles{\n    display:grid!important;\n    grid-template-columns:minmax(0,1fr) minmax(0,1fr);\n    gap:5px 6px;\n    flex:none!important;\n    height:auto!important;\n    min-height:min-content!important;\n    overflow:visible!important;\n    position:relative;\n    z-index:1;\n  }\n  .wlf-mobile .wlf-splan__roles>h3,\n  .wlf-mobile .wlf-splan__roles>.wlf-splan__note,\n  .wlf-mobile .wlf-splan__roles>*:last-child{\n    grid-column:1/-1;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    display:flex!important;\n    flex-direction:column;\n    align-items:stretch;\n    gap:2px;\n    min-width:0;\n  }\n  .wlf-mobile .wlf-splan__rolelabel{font-size:10px}\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:36px!important;\n    min-height:36px!important;\n    min-width:0!important;\n    width:100%!important;\n  }\n}\n'
+MAIN_PATCHES = MAIN_PATCHES + V29_MAIN_PATCHES
+MOBILE_CSS = MOBILE_CSS + V29_CSS + V29_RENDER_CSS + V29B_CSS
+
+
+_patch_entrada_v28 = patch_entrada
+def patch_entrada(path):
+    _patch_entrada_v28(path)
+    text = open(path, encoding="utf-8").read()
+    text2 = patch_entrada_v29(text)
+    if text2 != text:
+        open(path, "w", encoding="utf-8").write(text2)
 
 if __name__ == "__main__":
     patch_main(sys.argv[1])
