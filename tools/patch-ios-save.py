@@ -1,4 +1,3 @@
-# v41 retry: deploy-pages falhou por artefato nao encontrado (infra GitHub), patch identico
 #!/usr/bin/env python3
 """WLF v29 cache/PWA + render FUNCOES (2026-12-29) sobre a v28: ver camada V29 no fim.\n\n--- historico ---\nWLF v22 base.players (2026-12-28) sobre a v21: camada L9 revertivel
 (remover ENXUTA_PATCHES_L9 volta a v21). Erro exato no iPhone ao clicar
@@ -4082,7 +4081,7 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v41";
+const WLF_BUILD = "v42";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
@@ -6800,6 +6799,435 @@ def patch_entrada(path):
     if _novo != _text:
         open(path, "w", encoding="utf-8").write(_novo)
         print(f"{path}: entrada v40 -> v41 (build + heal partida)")
+
+# ---- v42: travamento na partida + estatisticas ----
+#!/usr/bin/env python3
+"""WLF v42 frente A — TRAVAMENTO dentro da partida + estatisticas leves.
+
+Base: v41 (fix-v41/patch-ios-save.py sobre os originais; main
+20.509.297 B, LiveMatchView 815.229 B conferidos). Sintoma
+(Patrick, iPhone 13 844x390): partida abre, roda ~20 s, ao mexer
+nas estatisticas travou; nem clicou em 3D.
+
+Diagnostico quantificado (chunk LiveMatchView v41 + main v41):
+
+1. AUDIO — o gatilho dos ~20 s e da propria v41. O preload
+   espalhado comeca EXATAMENTE aos 20 s (1 arquivo/600 ms) e a
+   fila tem 58 arquivos (18 sons da lista + sons de reacao `ec`,
+   variantes .m4a do registro do main, deduplicados contra os ja
+   usados): janela de decode de 20 s a ~55 s, bem quando ele
+   mexeu nas estatisticas. E o preload e trabalho jogado fora:
+   Gs.load (main) no mobile, antes de cada arquivo novo, expulsa
+   o cache decodificado ate sobrar 7 buffers (teto pos-carga:
+   16 buffers/24 MiB = ~66 s de audio stereo 48 kHz float32).
+   Com 58 arquivos na fila e teto de 8 residentes na pratica, o
+   preload expulsa os beds/sons imediatos (os mais antigos) nos
+   primeiros ~8 arquivos (20-25 s) e cada som expulso volta a
+   ser fetch+decodeAudioData sob demanda quando toca (loop do
+   bed, oneShot). Resultado: churn continuo de buffers de
+   0,7-3,7 MiB (2-10 s stereo) + GC, competindo com a abertura
+   do painel — sem nunca acumular cache util.
+2. AUDIO — rajada no start: use() carrega TODAS as variantes de
+   cada som de uma vez: 19 sons imediatos = 65 arquivos, mais
+   beds (5) e surroundings = ~76 fetch+decode concorrentes no
+   kickoff/cerimonia, com a mesma expulsao ate 7. Aos 20 s essa
+   fila ainda pode estar drenando quando o preload comeca.
+3. ESTATISTICAS — a aba em si e leve (Qm = 12 linhas; jogadores
+   11+reservas sem faces, so disco de camisa; xray memo por
+   minuto de jogo, varreduras de ~12 mil acoes/90 min — CPU
+   pequena; so a aba ativa monta). O peso e a FREQUENCIA:
+   com centro/mini/feed abertos (ou quiet flow), kg() chama
+   P(lt) — setState no componente da partida inteira — a cada
+   mudanca de chave, com throttle de so 250 ms: ate 4
+   re-renders/s da arvore toda (HUD + painel + feed de ate 80
+   itens com icone) sobre a simulacao viva; fechado, ainda
+   1 re-render a cada 1,8 s so p/ estatistica que ninguem ve.
+   Jt(posse) idem a cada kg. Abrir o painel multiplica o
+   trabalho de render exatamente na janela do item 1.
+4. Nao sao a causa (conferidos): autosave e por dias (data nao
+   avanca na partida; flush so em lifecycle/fim), snapshot do
+   pre-jogo ja fechado na v41, arenaBg so pinta com camera3d,
+   AR desligado por padrao, comentarios limitados a 80 e
+   gerados por evento, pagina de dados (dataroom) monta sob
+   demanda com a simulacao pausada.
+
+Correcao (so mobile; desktop = caminho original; 3D ligado,
+medium, mod normal e autosave por dias intactos). Tudo no
+chunk LiveMatchView, somado DEPOIS do LIVEMATCH_NAMED da v41:
+  A. Preload automatico de audio DESLIGADO no mobile
+     (startPreloadTrickle vira no-op; a fila nem anda). Som
+     carrega sob demanda — caminho que ja existe e ja era o
+     efetivo: oneShot faz cached?toca:load().then(toca) e o
+     loop de bed aguarda Gs.load da variante sorteada.
+  B. use() no mobile pre-carrega so a 1a variante de cada som
+     (~76 -> ~27 arquivos no start; lista de variantes e o
+     sorteio nao mudam, as demais carregam sob demanda).
+  C. Estatisticas no mobile: P(lt)+Jt(posse) a 1 Hz com painel
+     aberto (era ate 4 Hz) e a cada 5 s fechado (era 1,8 s;
+     mantem o cartao do intervalo fresco). Desktop identico.
+  D. Feed no mobile renderiza no maximo 30 itens (os mais
+     recentes; estado segue guardando 80). Desktop identico.
+
+Integracao (integrador v42):
+  ASSET_PATCHES["LiveMatchView-*.js"] =
+      LIVEMATCH_NAMED (v41) + LIVEMATCH42_NAMED (esta frente)
+  — concatenar, nao substituir. Subir WLF_BUILD p/ v42 p/ a
+  auto-cura buscar o LiveMatchView novo (a URL ja esta no
+  WLF_HEAL_URLS desde a v41; HEAL_URLS_42 abaixo p/ conferir).
+  Reversao: retirar a soma e redeployar.
+"""
+import pathlib
+
+MOBILE_JS42 = ('(typeof matchMedia<"u"&&matchMedia("(pointer: coarse)")'
+             '.matches&&Math.min(innerWidth,innerHeight)<=560)')
+
+LIVEMATCH42_NAMED = [
+    # A. sem preload automatico de audio no mobile (sob demanda)
+    ("audio-sem-preload-mobile",
+     ['startPreloadTrickle(){if(this.disposed||'
+      '!this.preloadQueue.length)return;'],
+     f'/*v42-crash*/startPreloadTrickle(){{if({MOBILE_JS42}||'
+     'this.disposed||!this.preloadQueue.length)return;'),
+    # B. use(): so a 1a variante pre-carregada no mobile
+    ("audio-use-1-variante-mobile",
+     ['use(t){const s=un(t);return s.forEach(n=>this.files.add(n)),'
+      's.forEach(n=>void Gs.load(n)),s}'],
+     '/*v42-crash*/use(t){const s=un(t);return '
+     's.forEach(n=>this.files.add(n)),'
+     f's.forEach((n,i)=>{{if(!{MOBILE_JS42}||i===0)'
+     'void Gs.load(n)}),s}'),
+    # C. estatisticas 1 Hz aberto / 5 s fechado no mobile
+    ("stats-throttle-mobile",
+     ['const We=Oe.current.hudPrefs;if(Fe||!!Wa||!!We.miniStats||'
+      '!!We.centerOpen||ft.current.feedOpen||pe-_g>=1800){_g=pe;'],
+     f'/*v42-crash*/const We=Oe.current.hudPrefs,_ab={MOBILE_JS42},'
+     '_open=!!Wa||!!We.miniStats||!!We.centerOpen||'
+     'ft.current.feedOpen;if(Fe||_open&&(!_ab||pe-_g>=1e3)||'
+     'pe-_g>=(_ab?5e3:1800)){_g=pe;'),
+    ("stats-posse-junto-mobile",
+     ['P(lt)}Jt(Math.round(kr[0]))}'],
+     '/*v42-crash*/P(lt),Jt(Math.round(kr[0]))}'
+     'else if(!_ab)Jt(Math.round(kr[0]))}'),
+    # D. feed renderiza no maximo 30 itens no mobile
+    ("feed-cap-30-mobile-broadcast",
+     ['entries:e.map(s=>({key:s.key'],
+     f'entries:({MOBILE_JS42}?e.slice(0,30):e).map(s=>'
+     '({key:s.key'),
+    ("feed-cap-30-mobile-lista",
+     ['overflow-y-auto px-2 pb-3",children:e.map'],
+     'overflow-y-auto px-2 pb-3",children:'
+     f'({MOBILE_JS42}?e.slice(0,30):e).map'),
+]
+
+ASSET_PATCHES_42 = {"LiveMatchView-*.js": LIVEMATCH42_NAMED}
+
+# Ja esta no WLF_HEAL_URLS desde a v41; conferir na integracao.
+HEAL_URLS_42 = ["/assets/LiveMatchView-D83rk7mG.js"]
+
+
+def _apply_named42(text, named, rotulo):
+    for nome, olds, new in named:
+        if new in text:
+            if text.count(new) != 1:
+                raise SystemExit(f"{rotulo}/{nome}: new ocorre "
+                                 f"{text.count(new)}x")
+            continue
+        found = [o for o in olds if text.count(o) == 1]
+        if len(found) != 1:
+            raise SystemExit(
+                f"{rotulo}/{nome}: esperado 1x, achou "
+                f"{[text.count(o) for o in olds]}")
+        text = text.replace(found[0], new)
+    return text
+
+
+def apply_livematch42(text):
+    """Aplica sobre o LiveMatchView JA v41. Idempotente."""
+    return _apply_named42(text, LIVEMATCH42_NAMED, "LiveMatchView-v41")
+
+
+#!/usr/bin/env python3
+"""WLF v42 frente B — ESTATISTICAS da partida legiveis em 844x390.
+
+Sintoma (Patrick, iPhone 13 paisagem): estatisticas na partida
+extremamente cropadas, "dois dedinhos so mostrando", nao da pra ler.
+
+Estrutura real (chunk LiveMatchView-D83rk7mG.js, mesmo hash da v41):
+  .wlf-matchview (relative, overflow:hidden, tela inteira)
+    > .wlf-hudw.wlf-mcenter[.is-wide][.has-asst][.is-free]
+        widget arrastavel "Match Centre": .wlf-hudw__bar (titulo +
+        dados/pin/fechar) > .wlf-hudw__body.wlf-mcenter__body
+          > .wlf-mcenter__tabs (Estatisticas/Jogadores/X-Ray/Tabela/
+            Feed) > .wlf-mcenter__scroll
+              > .wlf-stats__teams (.wlf-airteams) +
+                table.wlf-airfigures (numero | rotulo | numero +
+                barra de participacao) — 12-14 linhas
+    > .wlf-corner-left  > .wlf-hudw.wlf-corner-stats (mini: posse/
+        chutes/xG, .wlf-corner-stats__row/__nums/__lbl/__bar)
+                          + .wlf-hudw.wlf-corner-radar
+    > .wlf-corner-right[.is-beside-center|.is-beside-wide]
+                        > .wlf-hudw.wlf-corner-table / .wlf-corner-strip
+    Posicao arrastada salva em % (hudPrefs.pos, clamp 0..92) e
+    aplicada inline left/top SEM clamp na renderizacao; widget sem
+    pin ganha .wlf-ux-recede apos 3s parado.
+
+Diagnostico:
+  1. Nenhuma camada do mobile.css (v41 inclusive) menciona
+     mcenter/hudw/corner-*/airfigures: a geometria dos paineis e a
+     do CSS do chunk (LiveMatchView-CuFz46G4.css, nao esta no repo
+     local), pensada para desktop. Em 844x390 nada ancora o painel
+     dentro da tela nem garante rolagem/fonte.
+  2. Posicao salva em % nao re-clampa: left:92% em 844 = 776px;
+     um painel de ~360px mostra so ~68px ("dois dedinhos") e o
+     resto fica fora do .wlf-matchview overflow:hidden, sem como
+     arrastar de volta (a alca esta fora da tela). O mesmo vale
+     para top:% alto com a altura de 390px.
+  3. Conteudo alto (12-14 linhas + abas + cabecalho) numa altura
+     util de ~270px entre placar e dock: sem teto/rolagem obvios
+     o excedente e cortado pelo pai overflow:hidden.
+
+Correcao (CSS-only, paisagem baixa, escopo .wlf-matchview):
+  1. Geometria explicita com !important (vence chunk e posicao
+     inline salva): mcenter ancorado a direita (404px; is-wide
+     520px), top 56px (abaixo do placar), bottom 64px (acima do
+     dock); cantos ancorados embaixo (292px), ao lado do mcenter
+     quando is-beside-*; transform/opacity do recede anulados nos
+     paineis de estatistica — nada fora da tela, nada atras de
+     barra, posicao salva ignorada so nesta faixa (desktop e
+     retrato intactos).
+  2. Rolagem livre e obvia: corpo/scroll com overflow-y:auto,
+     touch-action:pan-y, scrollbar fina visivel, overscroll
+     contido; cabecalho e abas fixos fora do scroller.
+  3. Leitura FM Touch: numeros 15px (airfigures) / 14px (mini e
+     notas), rotulos 12.5px, abas 12.5px com alvo de 32px; linha
+     de estatistica ~30px com a barra — ~6 linhas visiveis sem
+     rolar em 844x390, resto rolando (medido no harness).
+
+Integracao: anexar STATS_PARTIDA_CSS ao mobile.css DEPOIS do
+TATICAS_PARTIDA_CSS da v41 (MOBILE_CSS = MOBILE_CSS +
+STATS_PARTIDA_CSS no fim do patch-ios-save.py v41), ou
+aplicar_css42() sobre o CSS gerado. Nenhum JS/chunk novo.
+Reversao: retirar a frente.
+"""
+
+STATS_PARTIDA_CSS = r"""
+/* ===== WLF v42 frente B ESTATISTICAS NA PARTIDA: legivel 844x390 =====
+   Paisagem baixa, escopo .wlf-matchview. Geometria explicita vence o
+   CSS do chunk e a posicao salva em % (left ate 92% = painel fora da
+   tela); numeros >=14px, rotulos >=12.5px, rolagem obvia. Harness e
+   contas em fix-v42/harness + frente-stats/README. */
+@media (orientation:landscape) and (max-height:560px){
+ /* --- Match Centre (estatisticas/jogadores/tabela/feed) --- */
+ .wlf-matchview .wlf-hudw.wlf-mcenter{
+   position:absolute!important;left:auto!important;right:8px!important;
+   top:56px!important;bottom:64px!important;
+   width:min(404px,calc(100vw - 16px))!important;max-width:calc(100vw - 16px);
+   height:auto!important;max-height:none!important;
+   display:flex!important;flex-direction:column;min-height:0;
+   transform:none!important;opacity:1!important;visibility:visible!important;
+   z-index:30}
+ .wlf-matchview .wlf-hudw.wlf-mcenter.is-wide{
+   width:min(520px,calc(100vw - 16px))!important}
+ .wlf-matchview .wlf-mcenter>.wlf-hudw__bar{
+   flex:none!important;min-height:34px;padding:2px 6px 2px 10px;
+   display:flex;align-items:center;gap:6px}
+ .wlf-matchview .wlf-hudw__title{font-size:13px!important;line-height:16px;
+   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .wlf-matchview .wlf-hudw__btn,.wlf-matchview .wlf-hudw__tag{
+   min-width:32px;min-height:32px;font-size:12.5px!important;
+   touch-action:manipulation}
+ .wlf-matchview .wlf-mcenter>.wlf-hudw__body{
+   flex:1 1 0!important;min-height:0!important;height:auto!important;
+   display:flex!important;flex-direction:column;overflow:hidden!important;
+   padding:0!important}
+ .wlf-matchview .wlf-mcenter__tabs{
+   flex:none!important;display:flex;gap:2px;padding:4px 6px 0;
+   overflow-x:auto;overflow-y:hidden;touch-action:pan-x pan-y;
+   scrollbar-width:none}
+ .wlf-matchview .wlf-mcenter__tabs::-webkit-scrollbar{display:none}
+ .wlf-matchview .wlf-mcenter__tab{
+   flex:1 0 auto;min-height:32px;padding:4px 10px;
+   font-size:12.5px!important;line-height:16px;white-space:nowrap;
+   touch-action:manipulation}
+ .wlf-matchview .wlf-mcenter__sub{
+   flex:none!important;display:flex;gap:2px;padding:4px 6px 0}
+ .wlf-matchview .wlf-mcenter__subbtn{
+   min-height:30px;padding:3px 10px;font-size:12.5px!important;
+   touch-action:manipulation}
+ .wlf-matchview .wlf-mcenter__scroll{
+   flex:1 1 0!important;min-height:0!important;height:auto!important;
+   overflow-y:auto!important;overflow-x:hidden!important;
+   touch-action:pan-y;-webkit-overflow-scrolling:touch;
+   overscroll-behavior:contain;scroll-padding-bottom:8px;
+   padding:6px 12px 10px;scrollbar-width:thin}
+ .wlf-matchview .wlf-mcenter__scroll::-webkit-scrollbar{width:6px}
+ .wlf-matchview .wlf-mcenter__scroll::-webkit-scrollbar-thumb{
+   background:var(--line-strong,var(--line));border-radius:3px}
+ /* times + linhas de estatistica: numero grande, rotulo legivel */
+ .wlf-matchview .wlf-mcenter .wlf-airteams{margin-bottom:6px!important}
+ .wlf-matchview .wlf-mcenter .wlf-airteams__side{
+   font-size:14px!important;line-height:18px}
+ .wlf-matchview .wlf-mcenter .wlf-airteams__clock{font-size:12.5px!important}
+ .wlf-matchview .wlf-airfigures{width:100%!important}
+ .wlf-matchview .wlf-airfigures__number{width:64px!important}
+ .wlf-matchview .wlf-airfigures th{
+   padding:3px 6px!important;font-size:12.5px!important;line-height:16px}
+ .wlf-matchview .wlf-airfigures__value{min-height:24px!important}
+ .wlf-matchview .wlf-airfigures__value>b{
+   font-size:15px!important;line-height:18px}
+ .wlf-matchview .wlf-airfigures__bar{height:4px!important;margin-bottom:5px!important}
+ /* jogadores dentro do mcenter */
+ .wlf-matchview .wlf-mcenter .wlf-airplayers{gap:2px!important}
+ .wlf-matchview .wlf-mcenter .wlf-airplayers .wlf-benchrow{
+   min-height:30px!important;padding:2px 4px!important}
+ .wlf-matchview .wlf-mcenter .wlf-benchrow__name{font-size:12.5px!important}
+ .wlf-matchview .wlf-airplayers__rating{font-size:14px!important}
+ .wlf-matchview .wlf-airplayers__min{font-size:12px!important}
+ .wlf-matchview .wlf-airplayers__head{font-size:12.5px!important}
+ /* --- cantos: mini-estatisticas, radar, tabela, elenco ao vivo --- */
+ .wlf-matchview .wlf-corner-left,.wlf-matchview .wlf-corner-right{
+   position:absolute!important;bottom:64px!important;top:auto!important;
+   width:292px!important;max-width:calc(100vw - 16px);
+   max-height:calc(100dvh - 128px)!important;
+   display:flex!important;flex-direction:column;gap:6px;
+   transform:none!important;opacity:1!important;z-index:29}
+ .wlf-matchview .wlf-corner-left{left:8px!important;right:auto!important}
+ .wlf-matchview .wlf-corner-right{right:8px!important;left:auto!important}
+ /* com o Match Centre aberto, o canto direito fica ao lado dele */
+ .wlf-matchview .wlf-corner-right.is-beside-center{right:420px!important}
+ .wlf-matchview .wlf-corner-right.is-beside-wide{
+   right:536px!important;width:264px!important}
+ .wlf-matchview .wlf-corner-left>.wlf-hudw,
+ .wlf-matchview .wlf-corner-right>.wlf-hudw{
+   position:relative!important;left:auto!important;right:auto!important;
+   top:auto!important;bottom:auto!important;width:100%!important;
+   flex:0 1 auto;max-height:100%;min-height:0;display:flex!important;
+   flex-direction:column;transform:none!important;opacity:1!important}
+ .wlf-matchview .wlf-corner-left .wlf-hudw__body,
+ .wlf-matchview .wlf-corner-right .wlf-hudw__body{
+   flex:0 1 auto!important;min-height:0!important;
+   overflow-y:auto!important;overflow-x:hidden!important;
+   touch-action:pan-y;-webkit-overflow-scrolling:touch;
+   overscroll-behavior:contain;scrollbar-width:thin;padding:6px 10px 8px}
+ .wlf-matchview .wlf-corner-left .wlf-hudw__body::-webkit-scrollbar,
+ .wlf-matchview .wlf-corner-right .wlf-hudw__body::-webkit-scrollbar{width:6px}
+ .wlf-matchview .wlf-corner-left .wlf-hudw__body::-webkit-scrollbar-thumb,
+ .wlf-matchview .wlf-corner-right .wlf-hudw__body::-webkit-scrollbar-thumb{
+   background:var(--line-strong,var(--line));border-radius:3px}
+ /* mini-estatisticas: numero 14, rotulo 12.5, barra visivel */
+ .wlf-matchview .wlf-corner-stats__row{padding:3px 0}
+ .wlf-matchview .wlf-corner-stats__nums{
+   display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+   font-size:14px!important;line-height:18px;font-variant-numeric:tabular-nums}
+ .wlf-matchview .wlf-corner-stats__lbl{
+   flex:1 1 0;min-width:0;text-align:center;
+   font-size:12.5px!important;line-height:16px;
+   white-space:normal;overflow-wrap:anywhere}
+ .wlf-matchview .wlf-corner-stats__bar{
+   display:flex;gap:3px;height:4px;margin-top:3px}
+ .wlf-matchview .wlf-corner-stats__pick{
+   display:flex;flex-wrap:wrap;gap:4px;padding-bottom:6px}
+ .wlf-matchview .wlf-corner-stats__chip{
+   min-height:30px;padding:3px 8px;font-size:12.5px!important;
+   touch-action:manipulation}
+ .wlf-matchview .wlf-hudw__tag{padding-inline:7px!important;font-size:11.5px!important}
+ .wlf-matchview .wlf-corner-strip__cols{display:flex;gap:8px}
+ .wlf-matchview .wlf-corner-strip__list .wlf-benchrow{
+   min-height:30px!important;padding:2px 4px!important;align-items:center}
+ .wlf-matchview .wlf-corner-strip .wlf-benchrow__name{font-size:12.5px!important}
+ .wlf-matchview .wlf-corner-ticker__m{font-size:12.5px!important;line-height:18px}
+ /* widget solto (posicao salva) que nao e canto nem centro: nunca
+    nasce fora da tela nesta faixa */
+ .wlf-matchview .wlf-hudw.is-free:not(.wlf-mcenter){
+   max-width:calc(100vw - 16px)!important;
+   max-height:calc(100dvh - 120px)!important}
+ /* tres paineis abertos (2 cantos + centro): encolhe os tres p/
+    caberem lado a lado sem sobreposicao em 844px
+    (8+232+8+232+12+344+8 = 844) */
+ .wlf-matchview:has(>.wlf-corner-left>.wlf-hudw):has(>.wlf-corner-right>.wlf-hudw) .wlf-hudw.wlf-mcenter{
+   width:min(344px,calc(100vw - 16px))!important}
+ .wlf-matchview:has(>.wlf-corner-left>.wlf-hudw):has(>.wlf-corner-right>.wlf-hudw) :is(.wlf-corner-left,.wlf-corner-right){
+   width:232px!important}
+ .wlf-matchview:has(>.wlf-corner-left>.wlf-hudw):has(>.wlf-corner-right>.wlf-hudw) .wlf-corner-right.is-beside-center{
+   right:364px!important}
+ .wlf-matchview:has(>.wlf-corner-left>.wlf-hudw):has(>.wlf-corner-right>.wlf-hudw) .wlf-corner-right.is-beside-wide{
+   right:364px!important;width:232px!important}
+ /* --- taticas na partida: a grade da v41 perdia p/ regra antiga ---
+    .wlf-tacpage .wlf-tac:not(.has-panel):not(:has(plate~plate))
+    {grid-template-columns:minmax(430px,57%) 1fr!important} tem
+    especificidade maior que a regra v41 (252px): campinho de
+    477px, barra espremida em 351px no teto, elenco de 126px
+    (medido no harness). Mesmo desenho da v41, especificidade
+    acima da regra antiga; plate volta a coluna (formacao+pitch). */
+ .wlf-mobile .wlf-matchmgr .wlf-tacpage>.wlf-tac.is-phone:not(.has-panel):not(:has(>.wlf-tac__plate~.wlf-tac__plate)){
+   grid-template-columns:252px minmax(0,1fr)!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tacpage>.wlf-tac.is-phone:not(.has-panel):not(:has(>.wlf-tac__plate~.wlf-tac__plate))
+   >.wlf-tac__plate{
+   display:flex!important;flex-direction:column;
+   grid-template-columns:none!important}
+}
+"""
+
+
+def aplicar_css42(css_text):
+    """Anexa STATS_PARTIDA_CSS ao mobile.css gerado (idempotente).
+
+    Deve rodar depois do TATICAS_PARTIDA_CSS da v41: escopos nao
+    colidem (.wlf-matchview x .wlf-matchmgr); a ordem so importa
+    contra o CSS do chunk, que este CSS vence por !important.
+    """
+    if "WLF v42 frente B ESTATISTICAS NA PARTIDA" in css_text:
+        return css_text
+    return css_text + STATS_PARTIDA_CSS
+
+
+
+# STATS_PARTIDA_CSS depois do TATICAS_PARTIDA_CSS da v41 (ordem
+# v41 -> v42; reaplica taticas com especificidade maior, achado
+# do harness). LiveMatchView: patches v42 DEPOIS dos da v41.
+MOBILE_CSS = MOBILE_CSS + STATS_PARTIDA_CSS
+ASSET_PATCHES["LiveMatchView-*.js"] = (
+    ASSET_PATCHES["LiveMatchView-*.js"] + LIVEMATCH42_NAMED)
+
+_patch_main_v41 = patch_main
+def patch_main(path):
+    _atual = open(path, encoding="utf-8").read()
+    if "/*WLF_BUILD_v42*/" in _atual:
+        print(f"{path}: main ja v42, pulando main")
+        r = patch_assets(path)
+        print(f'{path}: assets de cena patchados {r["patched"]}')
+        return
+    # Originais: a cadeia v41 aplica tudo (marcador ja v42 no
+    # MAIN_PATCHES) e patch_assets (ja com os patches v42 do
+    # LiveMatchView). Main ja v41: so troca o marcador e
+    # reaplica os assets (idempotente).
+    _patch_main_v41(path)
+    _atual = open(path, encoding="utf-8").read()
+    if "/*WLF_BUILD_v42*/" in _atual:
+        return
+    if "/*WLF_BUILD_v41*/" not in _atual:
+        raise SystemExit(f"{path}: main sem marcador v41/v42 apos v41")
+    _novo = _atual.replace(
+        "/*WLF_BUILD_v41*/", "/*WLF_BUILD_v42*/", 1)
+    open(path, "w", encoding="utf-8").write(_novo)
+    print(f"{path}: main v41 -> v42 (travamento + estatisticas)")
+    r = patch_assets(path)
+    print(f'{path}: assets de cena patchados {r["patched"]}')
+
+_patch_entrada_v41 = patch_entrada
+def patch_entrada(path):
+    try:
+        _patch_entrada_v41(path)
+    except SystemExit:
+        if "const WLF_BUILD" not in open(path, encoding="utf-8").read():
+            raise
+        print(f"{path}: entrada ja patchada, so upgrade v42")
+    _text = open(path, encoding="utf-8").read()
+    _novo = _text.replace('const WLF_BUILD = "v41";',
+                          'const WLF_BUILD = "v42";')
+    if _novo != _text:
+        open(path, "w", encoding="utf-8").write(_novo)
+        print(f"{path}: entrada v41 -> v42 (build)")
 
 if __name__ == "__main__":
     patch_main(sys.argv[1])
