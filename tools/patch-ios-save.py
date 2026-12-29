@@ -1030,7 +1030,143 @@ V23_CSS = '''/* WLF v23 — MENSAGEM ABERTA + CLASSIFICAÇÃO rolam no celular.
  }
 }
 '''
-MOBILE_CSS = MOBILE_CSS + ELENCO_CSS + TATICAS_CSS + NOTICIAS_CSS + V23_CSS
+V24_CSS = '''/* WLF v24 — ESPAÇOS VAZIOS: breadcrumb não é metade da tela.
+   Causa medida em réplica 844x390 (CSS real main+mobile v23): nas
+   telas de detalhe (jogador, clube, técnico, seleção, competição,
+   agente, diretor, sorteio, partida, contato...) o shell renderiza
+   .wlf-trail (breadcrumb) e .wlf-page como IRMÃOS filhos diretos de
+   .wlf-shell__content, e a regra do shell mobile
+   (.wlf-shell__content>*{flex:1 1 0}) estica os DOIS: trail=167px
+   de 338px úteis (49%, só o breadcrumb no topo, resto vazio) e a
+   página espremida nos 155px restantes. No desktop o próprio jogo
+   já tem .wlf-desktop .wlf-shell__content>.wlf-trail{flex:none};
+   faltava o equivalente mobile. Não era hero/stage/foto ausente:
+   profband do jogador já mede 48px; quem comia a tela era o trail.
+   1) Trail enxuto em altura natural (breadcrumb+voltar, ~30px),
+      fixo acima da página; a página fica com todo o resto e rola
+      até o fim acima da tabbar (min-height:100% da página desligado
+      quando ela é filha direta, senão trail+página passam da área).
+   2) Clubband compacto: escudo 72->44px ao lado do nome (não some),
+      rings em linha ao lado (dial menor, rótulo mantido) em vez de
+      faixa própria embaixo — media 212px na réplica.
+   3) Profband enxuto: foto 36px ao lado do nome, respiro menor;
+      resumo/força/ações/stepper mantidos.
+   Reversível sozinha: remover este bloco volta à v23. */
+@media (orientation:landscape) and (max-height:560px){
+ /* 1) breadcrumb em altura natural; página com o resto da área útil */
+ .wlf-mobile .wlf-shell__content>.wlf-trail{
+  flex:none!important;
+  height:auto!important;
+  min-height:0!important;
+  overflow:visible!important;
+  position:static!important;
+  margin:0 0 6px!important;
+  padding:2px 2px!important;
+ }
+ .wlf-mobile .wlf-shell__content>.wlf-page{
+  min-height:0!important;
+ }
+ .wlf-mobile .wlf-shell__content>.wlf-trail+.wlf-page{
+  flex:1 1 0!important;
+  height:auto!important;
+  min-height:0!important;
+  overflow-y:auto!important;
+  overflow-x:clip!important;
+  touch-action:pan-y;
+  -webkit-overflow-scrolling:touch;
+  overscroll-behavior:contain;
+  padding-bottom:10px;
+ }
+ /* 2) clube: abas+troca numa linha rolável; card do clube enxuto */
+ .wlf-mobile .wlf-clubpage>.wlf-pagehead{
+  flex-wrap:nowrap!important;
+  gap:6px!important;
+  overflow-x:auto;
+  overflow-y:hidden;
+  scrollbar-width:none;
+ }
+ .wlf-mobile .wlf-clubpage>.wlf-pagehead::-webkit-scrollbar{display:none}
+ .wlf-mobile .wlf-clubpage>.wlf-pagehead>*{flex:none}
+ .wlf-mobile .wlf-clubband{
+  grid-template-columns:auto minmax(0,1fr) auto!important;
+  gap:10px!important;
+  padding:6px 10px!important;
+  align-items:center!important;
+ }
+ .wlf-mobile .wlf-clubband>.wlf-crestbox{
+  --crest:44px!important;
+  width:44px!important;
+  height:44px!important;
+ }
+ .wlf-mobile .wlf-clubband>.wlf-crestbox>img,
+ .wlf-mobile .wlf-clubband>.wlf-crestbox>svg{
+  width:44px!important;
+  height:44px!important;
+ }
+ .wlf-mobile .wlf-clubband__name{font-size:17px;line-height:20px}
+ .wlf-mobile .wlf-clubband__chips{margin-top:2px!important}
+ .wlf-mobile .wlf-clubband__actions{margin-top:4px!important}
+ .wlf-mobile .wlf-clubband__rings{
+  grid-column:auto!important;
+  flex-direction:row!important;
+  justify-content:flex-end!important;
+  gap:10px!important;
+ }
+ .wlf-mobile .wlf-clubband__rings .wlf-clubring__dial{
+  width:38px!important;
+  height:38px!important;
+ }
+ .wlf-mobile .wlf-clubband__rings .wlf-clubring__dial b{font-size:13px}
+ .wlf-mobile .wlf-clubpage__switch>.wlf-iconbtn,
+ .wlf-mobile .wlf-clubpage__switch>.wlf-dropdown{
+  height:32px!important;
+  min-height:32px!important;
+ }
+ .wlf-mobile .wlf-clubband__main{gap:2px!important;min-width:0}
+ .wlf-mobile .wlf-clubband__main:has(>.wlf-clubband__actions){
+  display:grid!important;
+  grid-template-columns:minmax(0,1fr) auto;
+  column-gap:10px;
+  align-items:center;
+ }
+ .wlf-mobile .wlf-clubband__main:has(>.wlf-clubband__actions)>:not(.wlf-clubband__actions){
+  grid-column:1;
+  min-width:0;
+ }
+ .wlf-mobile .wlf-clubband__main>.wlf-clubband__actions{
+  grid-column:2;
+  grid-row:1 / -1;
+  margin-top:0!important;
+ }
+ .wlf-mobile .wlf-clubband__chips{
+  flex-wrap:nowrap!important;
+  overflow-x:auto;
+  overflow-y:hidden;
+  scrollbar-width:none;
+ }
+ .wlf-mobile .wlf-clubband__chips::-webkit-scrollbar{display:none}
+ .wlf-mobile .wlf-clubband__chips>*{flex:none}
+ .wlf-mobile .wlf-clubband__chips .wlf-chip{min-height:22px;padding-block:2px}
+ .wlf-mobile .wlf-clubband__actions .wlf-btn,
+ .wlf-mobile .wlf-clubband__actions .wlf-b{
+  min-height:28px!important;
+  height:28px;
+ }
+ /* 3) jogador/técnico (profband): foto pequena ao lado do nome */
+ .wlf-mobile .wlf-profband{
+  --band-pad-y:4px;
+  --band-pad-x:10px;
+  --band-gap:10px;
+ }
+ .wlf-mobile .wlf-profband__portrait>.wlf-face,
+ .wlf-mobile .wlf-profband__portrait>.wlf-portrait{
+  width:36px!important;
+  height:36px!important;
+ }
+ .wlf-mobile .wlf-profband__name h1{font-size:16px;line-height:19px}
+}
+'''
+MOBILE_CSS = MOBILE_CSS + ELENCO_CSS + TATICAS_CSS + NOTICIAS_CSS + V23_CSS + V24_CSS
 ENTRADA_BOOT_OLD = "await import('/assets/index-DfLvwi3l.js');aviso.remove()"
 ENTRADA_BOOT_NEW = "await import('/assets/index-DfLvwi3l.js');await wlfPreload3D(aviso)"
 ENTRADA_ANCHOR_OLD = "document.body.append(aviso);"
