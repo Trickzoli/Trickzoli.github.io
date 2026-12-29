@@ -4038,7 +4038,7 @@ def patch_main(path):
 #
 # Opcional, recomendado: embutir o marcador exato da build no main,
 # somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
-#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v39*/function hb(e,a=!1){", 1]]
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v40*/function hb(e,a=!1){", 1]]
 # (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
 # aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
 
@@ -4081,7 +4081,7 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v39";
+const WLF_BUILD = "v40";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
@@ -4320,7 +4320,7 @@ def patch_entrada_v29(text):
 V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
 
 V29_MAIN_PATCHES = [
-  [["function hb(e,a=!1){"], "/*WLF_BUILD_v39*/function hb(e,a=!1){", 1],
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v40*/function hb(e,a=!1){", 1],
   [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
   [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
     "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
@@ -5845,7 +5845,7 @@ def patch_entrada(path):
         print(f"{path}: entrada ja patchada, so upgrade v39")
     _text = open(path, encoding="utf-8").read()
     _novo = _text.replace('const WLF_BUILD = "v38";',
-                          'const WLF_BUILD = "v39";')
+                          'const WLF_BUILD = "v40";')
     if "PressRoom-B-6p1vu9.js" not in _novo:
         _main_line = ('  "/assets/main-QO8AsoDG.js", '
                       '// por ultimo: e ele que carrega o marcador')
@@ -5856,6 +5856,412 @@ def patch_entrada(path):
     if _novo != _text:
         open(path, "w", encoding="utf-8").write(_novo)
         print(f"{path}: entrada v38 -> v39 (build + heal PressRoom)")
+
+# ---- v40: coletiva sem corte + tocar resposta envia ----
+#!/usr/bin/env python3
+"""WLF v40 frente LAYOUT coletiva — pergunta/respostas sem corte.
+
+Sintoma (Patrick, iPhone 13 paisagem 844x390, v39): a coletiva
+abriu leve, repórteres visíveis, mas as respostas ficaram cortadas
+embaixo, atrás da barra de notícias/navegação inferior, sem
+conseguir arrastar para baixo.
+
+Diagnóstico (chunks reais fix-v39/frente-auditoria + CSS real):
+a v39 baixou o palco (pergunta 156px) mas o total da fase de
+pergunta continua ~480px contra ~326px úteis (390 - tabbar
+estática 14+38+safe capado 4 = 56 - padding do content 8).
+Sobravam ~150px que dependiam de rolar a página inteira — e na
+aba press do escritório é pior: .wlf-office-conference tem altura
+definida (overlay/plate height:100%, overflow clip) e o palco
+v39 flex:none de 156px espreme o dock rolável original a uma
+faixa de poucos px; as respostas nascem abaixo da dobra de um
+scrollport invisível. Nos dois caminhos, arrastar não resolve.
+
+Correção (CSS-only, mobile paisagem baixa; desktop/retrato e a
+parte leve da v39 intactos — salon/flashes/glow continuam fora,
+nenhuma imagem/filtro/animação nova, palco até menor):
+  1. Altura definida de ponta a ponta: página da coletiva e
+     conference ocupam exatamente a área útil acima da tabbar
+     (que é estática, fora do content: nada fica atrás dela),
+     overflow hidden nos pais, e .wlf-pr vira O scroller
+     (overflow-y auto + touch-action pan-y nela e nos botões do
+     dock): arrastar em qualquer ponto — palco, pergunta ou
+     resposta — rola até o último item.
+  2. Cabe sem rolar no caso típico: palco da pergunta 156->~86px
+     (SVG meet escala, repórter nenhum cortado; na pergunta não
+     se escolhe assento), palco normal 195->~176px, pagehead em
+     1 linha, dock compacto e respostas em 3 colunas (3 respostas
+     = 1 fileira; medianas de 61 chars = 2 linhas na coluna).
+     Contas completas no README/teste: pergunta ~316<=326px.
+  3. Rede de segurança p/ texto longo (pergunta 3 linhas, 4-6
+     respostas, aberturas longas): o scroller do item 1 alcança
+     tudo e as ações (Depois/Responder) ficam sticky no rodapé
+     do dock, sempre visíveis e tocáveis acima da tabbar.
+  4. Aba do escritório: conference volta a overflow hidden com
+     altura definida (desfaz o overflow:visible genérico que
+     quebrava a cadeia), cabeçalhos compactos; mesmo .wlf-pr
+     rolável e mesmo dock.
+
+Integração: anexar LAYOUT_CSS ao mobile.css DEPOIS do PRESS_CSS
+da v39 (MOBILE_CSS = MOBILE_CSS + LAYOUT_CSS no fim do
+patch-ios-save.py v39), ou aplicar_css() sobre o CSS gerado.
+Reversão: retirar a frente; a v39 volta como estava.
+"""
+
+LAYOUT_CSS = r"""
+/* ===== WLF v40 frente LAYOUT coletiva: sem corte atras da barra =====
+   Paisagem baixa mobile apenas. PressPage e aba press do escritorio:
+   altura definida acima da tabbar estatica (strip 14 + items 38 +
+   safe-area capado 4 = 56px; content padding 4+4 => 326px uteis em
+   390), .wlf-pr e o unico scroller, palco menor na pergunta e
+   respostas em 3 colunas p/ caber sem rolar no caso tipico. */
+@media (orientation:landscape) and (max-height:560px){
+ /* 1) PressPage: pagina com a altura exata da area util, sem
+       padding-bottom extra (a tabbar ja esta fora do content;
+       safe-area mora nela, nao duplicar aqui) */
+ .wlf-mobile .wlf-office--press{
+   height:100%;min-height:0;overflow:hidden;
+   gap:4px;padding-bottom:0}
+ /* pagehead em 1 linha: titulo+eyebrow a esquerda, brief a direita */
+ .wlf-mobile .wlf-office--press>.wlf-pagehead{
+   flex:none;flex-wrap:nowrap;gap:4px 10px;padding-block:0}
+ .wlf-mobile .wlf-office--press .wlf-pagehead__main{min-width:0}
+ .wlf-mobile .wlf-office--press .wlf-pagehead__title{
+   font-size:15px!important;line-height:18px;white-space:nowrap;
+   overflow:hidden;text-overflow:ellipsis}
+ .wlf-mobile .wlf-office--press .wlf-pagehead__eyebrow{
+   font-size:11px;line-height:14px;white-space:nowrap;
+   overflow:hidden;text-overflow:ellipsis}
+ .wlf-mobile .wlf-office--press .wlf-pagehead__aside{
+   flex:none;min-width:0}
+ .wlf-mobile .wlf-office--press .wlf-pr__brief{flex-wrap:nowrap}
+ /* 4) aba do escritorio: cadeia de altura definida restaurada */
+ .wlf-mobile .wlf-room-detail__page:has(>.wlf-office-conference){
+   overflow:hidden;padding:6px}
+ .wlf-mobile .wlf-office-overlay__plate
+   .wlf-room-detail__head{padding:4px 10px}
+ .wlf-mobile .wlf-office-conference{
+   height:100%;min-height:0;overflow:hidden!important;gap:4px}
+ .wlf-mobile .wlf-office-conference>.wlf-b{
+   min-height:28px;height:28px;padding-block:2px}
+ /* 1) .wlf-pr: o scroller unico e obvio (arrastar em qualquer
+       ponto rola; scrollbar fina visivel como pista) */
+ .wlf-mobile .wlf-office--press>.wlf-pr,
+ .wlf-mobile .wlf-office-conference>.wlf-pr{
+   flex:1 1 0;min-height:0;overflow-y:auto;overflow-x:clip;
+   touch-action:pan-y;overscroll-behavior:contain;
+   -webkit-overflow-scrolling:touch;scroll-padding-bottom:8px}
+ .wlf-mobile .wlf-pr::-webkit-scrollbar{width:4px}
+ .wlf-mobile .wlf-pr::-webkit-scrollbar-thumb{
+   background:var(--line-strong,var(--line));border-radius:2px}
+ /* 2) palco menor: normal ~176px, pergunta/abertura ~86px em
+       390 de altura (meet: sala escala, ninguem cortado) */
+ .wlf-mobile .wlf-office--press,
+ .wlf-mobile .wlf-office-conference{
+   --pr-h:clamp(150px,45dvh,176px)}
+ .wlf-mobile .wlf-pr.is-asked{--pr-h:clamp(80px,22dvh,96px)}
+ .wlf-mobile .wlf-pr__stage{
+   height:var(--pr-h)!important;flex:none;touch-action:pan-y}
+ /* dock compacto, altura natural dentro do scroller */
+ .wlf-mobile .wlf-pr__dock{
+   flex:none;min-height:0;overflow:visible;
+   margin-top:-6px;gap:6px;padding:6px 8px 8px;
+   content-visibility:visible;contain-intrinsic-size:none}
+ .wlf-mobile .wlf-pr__dock :is(button,a){touch-action:pan-y}
+ .wlf-mobile .wlf-pr__say{flex-wrap:nowrap;gap:8px;min-width:0}
+ .wlf-mobile .wlf-pr__line{
+   font-size:13px;line-height:16px;min-width:0}
+ .wlf-mobile .wlf-pr__meta{flex:none;flex-wrap:nowrap;gap:8px}
+ .wlf-mobile .wlf-pr__quote{padding:7px 10px;gap:8px}
+ .wlf-mobile .wlf-pr__mark{width:20px;height:20px}
+ .wlf-mobile .wlf-pr__quote>div{gap:2px}
+ .wlf-mobile .wlf-pr__quote p{font-size:14px;line-height:17px}
+ /* respostas/aberturas: 3 colunas = 1 fileira p/ as 3 respostas
+    tipicas (4-6 respostas viram 2 fileiras e o scroller alcanca) */
+ .wlf-mobile .wlf-pr .wlf-decision{gap:6px}
+ .wlf-mobile .wlf-pr .wlf-decision__options,
+ .wlf-mobile .wlf-pr__openings{
+   grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+ .wlf-mobile .wlf-pr .wlf-decision__option{
+   min-height:40px;padding:7px 10px;
+   font-size:12px;line-height:15px}
+ .wlf-mobile .wlf-pr__openopt{padding:7px 10px;gap:4px}
+ .wlf-mobile .wlf-pr__opentext{font-size:12px;line-height:15px}
+ /* 3) acoes sempre visiveis/tocaveis acima da tabbar, mesmo
+       rolando o dock (sticky dentro do scroller .wlf-pr) */
+ .wlf-mobile .wlf-pr__dock .wlf-decision__actions{
+   position:sticky;bottom:0;z-index:2;gap:6px;
+   background:var(--plate);padding:4px 0 2px}
+ .wlf-mobile .wlf-pr__dock .wlf-decision__actions .wlf-btn{
+   min-height:34px;height:34px}
+ .wlf-mobile .wlf-pr__dock .wlf-why{margin:0}
+}
+"""
+
+
+def aplicar_css40(css_text):
+    """Anexa LAYOUT_CSS ao mobile.css gerado (idempotente).
+
+    Deve rodar depois do PRESS_CSS da v39: as regras v40 vencem as
+    da v39 por ordem (mesma especificidade) onde se sobrepoem.
+    """
+    if "WLF v40 frente LAYOUT" in css_text:
+        return css_text
+    return css_text + LAYOUT_CSS
+
+
+#!/usr/bin/env python3
+"""WLF v40 frente ENVIO DIRETO — coletiva: tocar na resposta já envia.
+
+Pedido (Patrick): tocar na resposta já envia, sem clicar depois em
+enviar. Base: fix-v39/patch-ios-save.py; chunks reais em
+fix-v39/frente-auditoria/chunks (main-QO8AsoDG.js,
+PressRoom-B-6p1vu9.js). Âncoras disjuntas das da v39 (coletiva
+leve): aplicam antes ou depois dela, nos originais e pós-v39.
+
+Fluxo investigado (seleção -> enviar), três superfícies na coletiva:
+  1. Pergunta, coletiva convidada (l): PressRoom monta o componente
+     _s = P0r do main (export j2; NENHUM outro uso nos chunks —
+     conferido: só o PressRoom importa j2, e o main não usa P0r
+     internamente). P0r guardava a seleção em useState e só chamava
+     onGive=fs no botão primário ("Give your answer"); fs chama
+     ee.answerPressQuestion(id). Logo, mexer no P0r é geral mas
+     escopado à coletiva por construção.
+  2. Pergunta, coletiva não-convidada: PressRoom monta Ss = D0r do
+     main (export gv), a decisão GENÉRICA da inbox (também usada
+     pelo OfficePage, sem a prop nova). Aqui NÃO se muda o padrão:
+     entra prop opt-in `directSend`, passada só pelo PressRoom.
+     Sem ela, D0r fica byte a byte no comportamento antigo
+     (selecionar -> confirmar), inclusive no escritório.
+  3. Abertura (opening): no próprio PressRoom, tocar numa abertura
+     só fazia W(id) (seleção) e o envio era o botão primário
+     media.room.openGo -> cs -> ee.deliverPressOpening(L).
+  A porta (door, nº de perguntas) já era direta: tocar chama
+  Fe(n)=attendPress na hora. Nada a fazer.
+
+Officer-auto ("Assessor escolhe / pressOfficerAuto", Q/he no
+PressRoom) intacto: ele só escolhe quantidade (door, 280ms ->
+attendPress) e quem pergunta (hands, 360ms -> pickAsker); nunca
+responde. Nenhum anchor toca Q, he, os efeitos ou pickAsker/
+attendPress/skipPress. Com o assessor ligado, o Patrick continua
+só tocando na resposta — agora uma vez só.
+
+Correção (geral, não só mobile: P0r só existe na coletiva, a
+abertura idem, e D0r só muda com a prop que só a coletiva passa;
+desktop e mobile ganham o mesmo toque=envio, sem branch novo):
+  - P0r: tocar na opção marca (aria-checked, flash de selecionado),
+    trava (ref síncrona + opções/"Depois" disabled) e chama
+    onGive(id) na hora. Botão primário de enviar e o aviso
+    why.pick ("escolha...") saem; "Depois" (onLater) fica.
+  - D0r+directSend: tocar na opção resolve na hora pelo mesmo p()
+    do confirmar (CONTACT_TALK continua abrindo o inspect, como no
+    confirmar). Botão confirmar e why.pick somem só nesse modo;
+    "Depois"/"Inspecionar" ficam.
+  - Abertura: tocar chama cs(id) direto; openGo e openPick somem;
+    "Depois" fica (disabled enquanto envia).
+  - Sem duplo envio: guarda em ref (síncrona, vale mesmo se o 2º
+    toque cair antes do re-render/disabled) nas três superfícies.
+    Na pergunta convidada isso importa de verdade: sem guarda, um
+    toque duplo responderia também a PRÓXIMA pergunta com o mesmo
+    id de resposta. P0r é remontado por pergunta (key
+    `${t.id}:${t.at}` no PressRoom), então a trava nasce limpa a
+    cada pergunta; idem D0r (key n.id + reset no efeito) e a
+    abertura (fase muda p/ opened).
+  - Falha não prende: fs/cs passam a devolver a promise/resultado;
+    se success===false (ou exceção), a trava abre, a seleção limpa
+    e dá p/ tocar de novo. No sucesso a trava fica até remontar.
+
+Integração (integrador v40, sobre a base v39):
+  MAIN_PATCHES = MAIN_PATCHES + V40_MAIN_PATCHES
+  ASSET_PATCHES["PressRoom-*.js"] = PRESSROOM_NAMED (v39)
+                                     + PRESSROOM40_NAMED
+  (heal do PressRoom já entra na v39; sem CSS novo.)
+Reversão: retirar a frente do integrar.
+"""
+
+# ---------------------------------------------------------------- main
+# P0r (resposta da coletiva convidada) + D0r opt-in (não-convidada).
+V40_MAIN_PATCHES = [
+    # --- D0r: prop opt-in + trava em ref (reset junto da seleção) ---
+    [['function D0r({message:e,onInspect:a,onLater:t,bare:o})'
+      '{const[n,r]=J.useState(null),'],
+     '/*v40-envio*/function D0r({message:e,onInspect:a,onLater:t,'
+     'bare:o,directSend:q}){const[n,r]=J.useState(null),'
+     'z=J.useRef(!1),', 1],
+    [['J.useEffect(()=>{r(null)},[e.id,i]);'],
+     'J.useEffect(()=>{r(null),z.current=!1},[e.id,i]);', 1],
+    # p(v): mesmo caminho do confirmar, agora chamável pelo toque;
+    # trava só no modo direto e abre se a resolução falhar.
+    [['p=()=>{if(!n)return;'
+      'if(e.actions?.find(_=>_.id===n)?.actionType==="CONTACT_TALK")'
+      '{a?.();return}const b=fe.resolveInboxAction(e.id,n);'
+      'r(null),b&&Pt(b)}'],
+     'p=(v=n)=>{if(!v||q&&z.current)return;'
+     'if(e.actions?.find(_=>_.id===v)?.actionType==="CONTACT_TALK")'
+     '{a?.();return}q&&(z.current=!0);'
+     'const b=fe.resolveInboxAction(e.id,v);'
+     'q&&!(b&&b.success)&&(z.current=!1),r(null),b&&Pt(b)}', 1],
+    # opção: direto = selecionar (flash) + resolver na hora
+    [['className:"wlf-decision__option",onClick:()=>r(b.id),'
+      'children:WG(b.id,e)'],
+     'className:"wlf-decision__option",disabled:q&&!!n,'
+     'onClick:()=>{if(q){if(z.current)return;r(b.id),p(b.id)}'
+     'else r(b.id)},children:WG(b.id,e)', 1],
+    # sem botão confirmar / why.pick no modo direto
+    [['m.jsx(xn,{kind:"primary",disabled:!n,onClick:p,'
+      'children:w(f?"meet.say":"decision.confirm")}),'
+      '!n&&m.jsx(er,{children:w("why.pick")})'],
+     '!q&&m.jsx(xn,{kind:"primary",disabled:!n,onClick:()=>p(),'
+     'children:w(f?"meet.say":"decision.confirm")}),'
+     '!q&&!n&&m.jsx(er,{children:w("why.pick")})', 1],
+    # --- P0r: tocar = enviar (só a coletiva usa este componente) ---
+    [['function P0r({items:e,giveLabel:a,onGive:t,onLater:o,'
+      'laterLabel:n,disabled:r}){const[i,s]=J.useState(null);'],
+     '/*v40-envio*/function P0r({items:e,giveLabel:a,onGive:t,'
+     'onLater:o,laterLabel:n,disabled:r})'
+     '{const[i,s]=J.useState(null),c=J.useRef(!1);', 1],
+    [['"aria-checked":i===l.id,disabled:r,'
+      'className:"wlf-decision__option",onClick:()=>s(l.id),'
+      'children:l.label'],
+     '"aria-checked":i===l.id,disabled:r||!!i,'
+     'className:"wlf-decision__option",'
+     'onClick:()=>{if(r||c.current)return;c.current=!0,s(l.id);'
+     'Promise.resolve().then(()=>t(l.id))'
+     '.then(b=>{b&&b.success===!1&&(c.current=!1,s(null))})'
+     '.catch(()=>{c.current=!1,s(null)})},children:l.label', 1],
+    # fora o botão enviar + why.pick; "Depois" fica, travado no envio
+    [['o&&m.jsx(xn,{disabled:r,onClick:o,'
+      'children:n??w("decision.later")}),'
+      'm.jsx(xn,{kind:"primary",disabled:r||!i,'
+      'onClick:()=>i&&t(i),children:a}),'
+      '!i&&!r&&m.jsx("p",{className:"wlf-why",'
+      'children:w("why.pick")})'],
+     'o&&m.jsx(xn,{disabled:r||!!i,onClick:o,'
+     'children:n??w("decision.later")})', 1],
+]
+
+
+def apply_main40(text):
+    """Aplica V40_MAIN_PATCHES (âncoras do main real, 1x)."""
+    for olds, new, want in V40_MAIN_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [o for o in olds if text.count(o) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f"main v40-envio: esperado {want}x, achou "
+                f"{[text.count(o) for o in olds]}: {olds[0][:70]}...")
+        text = text.replace(found[0], new)
+    return text
+
+
+# ------------------------------------------------------------ PressRoom
+PRESSROOM40_NAMED = [
+    # trava da abertura (ref nova ao lado da seleção L/W)
+    ("abertura-trava",
+     [",[L,W]=j.useState(null),"],
+     ",[L,W]=j.useState(null),__wlfOpenSent40=j.useRef(!1),"),
+    # cs(id): deliver direto, com trava e devolvendo o resultado
+    ("abertura-deliver-direto",
+     ['cs=()=>{if(!L)return;'
+      'const d=a.openings?.find(b=>b.id===L),'
+      '_=d?f(d.lineKey,d.params):"";'
+      'Promise.resolve(ee.deliverPressOpening(L)).then(b=>{'
+      'if(I.current){if(!b.success){ce(b);return}'
+      'k(_),W(null),u("opened")}})},'],
+     'cs=(v=L)=>{if(!v||__wlfOpenSent40.current)return;'
+     '__wlfOpenSent40.current=!0,W(v);'
+     'const d=a.openings?.find(b=>b.id===v),'
+     '_=d?f(d.lineKey,d.params):"";'
+     'return Promise.resolve(ee.deliverPressOpening(v)).then(b=>{'
+     'if(I.current){if(!b.success){__wlfOpenSent40.current=!1,'
+     'W(null),ce(b);return b}k(_),W(null),u("opened")}return b})},'),
+    # fs devolve promise/resultado p/ o P0r abrir a trava em falha
+    ("resposta-devolve-resultado",
+     ['fs=d=>{const _=f(be(d,"reply",t.id,t.at),a.question?.params);'
+      'Promise.resolve(ee.answerPressQuestion(d)).then(b=>{'
+      'I.current&&(b.success&&(V.current={id:d,reply:_}),'
+      '(!b.success||b.key!=="media.press.in")&&ce(b))})},'],
+     'fs=d=>{const _=f(be(d,"reply",t.id,t.at),a.question?.params);'
+     'return Promise.resolve(ee.answerPressQuestion(d)).then(b=>{'
+     'I.current&&(b.success&&(V.current={id:d,reply:_}),'
+     '(!b.success||b.key!=="media.press.in")&&ce(b));return b})},'),
+    # tocar na abertura já entrega (e trava as outras enquanto envia)
+    ("abertura-toque-envia",
+     ['"aria-checked":L===d.id,className:"wlf-pr__openopt",'
+      'onClick:()=>W(d.id),'],
+     '"aria-checked":L===d.id,className:"wlf-pr__openopt",'
+     'disabled:!!L,onClick:()=>cs(d.id),'),
+    # fora openGo + openPick; "Depois" fica, travado no envio
+    ("abertura-sem-botao-enviar",
+     ['r&&e.jsx(De,{onClick:r,children:f("decision.later")}),'
+      'e.jsx(De,{kind:"primary",disabled:!L,onClick:cs,'
+      'children:f("media.room.openGo")}),'
+      '!L&&e.jsx(Ve,{children:f("media.room.openPick")})'],
+     'r&&e.jsx(De,{disabled:!!L,onClick:r,'
+     'children:f("decision.later")})'),
+    # coletiva não-convidada: D0r em modo direto só aqui
+    ("nao-convidada-direto",
+     ["e.jsx(Ss,{bare:!0,message:n,onInspect:o(n)?.go,onLater:r},n.id)"],
+     "e.jsx(Ss,{bare:!0,directSend:!0,message:n,"
+     "onInspect:o(n)?.go,onLater:r},n.id)"),
+]
+
+
+def apply_pressroom40(text):
+    """Aplica PRESSROOM40_NAMED sobre o chunk real. Idempotente."""
+    for nome, olds, new in PRESSROOM40_NAMED:
+        if new in text:
+            if text.count(new) != 1:
+                raise SystemExit(f"PressRoom40/{nome}: new ocorre "
+                                 f"{text.count(new)}x")
+            continue
+        found = [o for o in olds if text.count(o) == 1]
+        if len(found) != 1:
+            raise SystemExit(
+                f"PressRoom40/{nome}: esperado 1x, achou "
+                f"{[text.count(o) for o in olds]}")
+        text = text.replace(found[0], new)
+    return text
+
+
+
+MAIN_PATCHES = MAIN_PATCHES + V40_MAIN_PATCHES
+MOBILE_CSS = MOBILE_CSS + LAYOUT_CSS
+ASSET_PATCHES["PressRoom-*.js"] = PRESSROOM_NAMED + PRESSROOM40_NAMED
+
+_patch_main_v39 = patch_main
+def patch_main(path):
+    _atual = open(path, encoding="utf-8").read()
+    if "/*WLF_BUILD_v40*/" in _atual and "/*v40-envio*/" in _atual:
+        print(f"{path}: main ja v40, pulando main")
+        r = patch_assets(path)
+        print(f'{path}: assets de cena patchados {r["patched"]}')
+        return
+    if "/*WLF_BUILD_v39*/" in _atual:
+        _novo = apply_main40(_atual).replace(
+            "/*WLF_BUILD_v39*/", "/*WLF_BUILD_v40*/", 1)
+        open(path, "w", encoding="utf-8").write(_novo)
+        print(f"{path}: main v39 -> v40 (layout+envio coletiva)")
+        r = patch_assets(path)
+        print(f'{path}: assets de cena patchados {r["patched"]}')
+        return
+    _patch_main_v39(path)
+
+_patch_entrada_v39 = patch_entrada
+def patch_entrada(path):
+    try:
+        _patch_entrada_v39(path)
+    except SystemExit:
+        if "const WLF_BUILD" not in open(path, encoding="utf-8").read():
+            raise
+        print(f"{path}: entrada ja patchada, so upgrade v40")
+    _text = open(path, encoding="utf-8").read()
+    _novo = _text.replace('const WLF_BUILD = "v39";',
+                          'const WLF_BUILD = "v40";')
+    if _novo != _text:
+        open(path, "w", encoding="utf-8").write(_novo)
+        print(f"{path}: entrada v39 -> v40 (build)")
 
 if __name__ == "__main__":
     patch_main(sys.argv[1])
