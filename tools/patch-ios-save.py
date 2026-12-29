@@ -4038,7 +4038,7 @@ def patch_main(path):
 #
 # Opcional, recomendado: embutir o marcador exato da build no main,
 # somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
-#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v40*/function hb(e,a=!1){", 1]]
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v41*/function hb(e,a=!1){", 1]]
 # (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
 # aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
 
@@ -4081,7 +4081,7 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v40";
+const WLF_BUILD = "v41";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
@@ -4089,6 +4089,8 @@ const WLF_HEAL_URLS = [
   "/assets/stagePlan-Csjhm8y9.js",
   "/assets/stage-DzRMlpzf.js",
   "/assets/PressRoom-B-6p1vu9.js",
+  "/assets/LiveMatchView-D83rk7mG.js",
+  "/assets/view-BsBhbD_U.js",
   "/assets/main-QO8AsoDG.js", // por ultimo: e ele que carrega o marcador
 ];
 const WLF_HEAL_FAIL_THROTTLE_MS = 60 * 60 * 1000;
@@ -4320,7 +4322,7 @@ def patch_entrada_v29(text):
 V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
 
 V29_MAIN_PATCHES = [
-  [["function hb(e,a=!1){"], "/*WLF_BUILD_v40*/function hb(e,a=!1){", 1],
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v41*/function hb(e,a=!1){", 1],
   [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
   [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
     "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
@@ -6262,6 +6264,541 @@ def patch_entrada(path):
     if _novo != _text:
         open(path, "w", encoding="utf-8").write(_novo)
         print(f"{path}: entrada v39 -> v40 (build)")
+
+# ---- v41: crash pos-2D + taticas na partida ----
+#!/usr/bin/env python3
+"""WLF v41 frente CRASH POS-2D — patches importaveis/testaveis.
+
+Base: main v40 (fix-v40/patch-ios-save.py sobre os originais) +
+chunks reais LiveMatchView-D83rk7mG.js / view-BsBhbD_U.js.
+Sintoma: partida inicia em 2D, segundos depois trava com o 3D
+carregando por cima.
+
+Diagnostico (codigo v40, nao chute):
+  1. _0/Kd (v36) abrem a tela da partida (f(!0)) e SO ENTAO disparam
+     em cadeia de fundo ("partida-bg") rSe() = parse do chunk view
+     (44.794 B, o renderer 2D/arena-3D) e Inr() = Commentator
+     (~263 KB) + loadCommentaryLang. Ou seja: parse + mount do
+     renderer + comentarios caem EM CIMA da simulacao viva, do
+     render 2D por frame, da cerimonia de entrada e do audio que
+     acabou de nascer (beds + preload trickle a partir de 800 ms,
+     4 arquivos/150 ms). E a janela "segundos depois do kickoff".
+  2. _0 (caminho do hub/pre-jogo) NUNCA chama Ej(): o snapshot 3D
+     do estadio do pre-jogo (Stage medium, DPR 1.5, 960x540,
+     workers ground 2.693.739 B + light, ceu 4k ~15,6 MiB, shadow
+     1024 ~24 MiB, post/bloom/MSAA/handAtlas/ground ~43 MiB —
+     estimativa w*h*bytes da v38, total ~55-80 MiB GPU) pode seguir
+     construindo depois que a partida abre, em paralelo ao 2D.
+     Kd ja chamava Ej(); _0 so chamava no fallback de erro.
+  3. Audio: startPreloadTrickle decodifica 4 arquivos a cada
+     150 ms desde 800 ms do mount (~35-40 arquivos, teto de cache
+     decodificado 16 buffers/24 MiB) — rajada de decode exatamente
+     na janela do item 1.
+  4. Arena "3D" (view chunk, wlf.camera3d): arenaBg e um canvas
+     844x390 (1,26 MiB) pintado de uma vez com ~12.324 fillRect de
+     torcida (26 fileiras x 3 lados x ~158) e drawImage em tela
+     cheia a cada frame. Se o 3D liga/alterna ja com a partida
+     rolando, a pintura inteira cai num frame so.
+
+Correcao (so mobile; desktop = caminho original; 3D ligado,
+medium intacto, mod normal, save/RNG intocados):
+  A. MAIN _0/Kd: preparo COMPLETO antes de abrir a tela, na tela
+     de preparo que ja existe (cartao de etapas honesto):
+     salvar -> fechar estadio do pre-jogo (Ej + pausa 350 ms) ->
+     evict -> tela -> 3D (rSe) -> comentarios (Inr) -> evict +
+     pausa -> so entao f(!0)/abrir. Sem cadeia de fundo: nada
+     parseia/monta sobre a simulacao viva. Escape/timeout de
+     etapa mantem o comportamento antigo (abre e carrega sob
+     demanda) — nunca tela eterna, nunca empilha etapa sobre
+     import em voo (regra do __wlfMatchSeq). Bonus: as etapas
+     entram no __wlfSceneSeq("partida"), que segura saves durante
+     o parse (a cadeia bg era isenta do hold).
+  B. ASSET LiveMatchView: preload de audio espalhado no mobile —
+     comeca aos 20 s (nao 800 ms), 1 arquivo por vez (nao 4),
+     a cada 600 ms (nao 150 ms): taxa de decode 26,7 -> 1,7
+     arquivos/s (16x menor) e zero decode extra nos primeiros
+     20 s. Beds/ambience do kickoff nao mudam; so o pre-carregamento
+     dos sons seguintes atrasa — som sob demanda continua igual.
+  C. ASSET view: arenaBg em meia resolucao no mobile (422x195,
+     0,31 MiB; -75% de raster da pintura da torcida e do drawImage
+     por frame). Jogadores/bola/linhas seguem em resolucao cheia;
+     so o fundo estatico da arquibancada fica mais macio.
+
+Integracao (integrador v41):
+  1. Somar V41_MAIN_PATCHES ao MAIN_PATCHES DEPOIS das camadas v40
+     (ancoras sao da forma pos-v36/v37; o loop do patch_main e
+     sequencial sobre o main original).
+  2. ASSET_PATCHES["LiveMatchView-*.js"] = LIVEMATCH_NAMED e
+     ASSET_PATCHES["view-*.js"] = VIEW_NAMED (patch_assets ja
+     existe; ancora ausente = deploy falha alto).
+  3. OBRIGATORIO p/ B/C chegarem: somar HEAL_URLS_41 a
+     WLF_HEAL_URLS do entrada (antes do main) e subir WLF_BUILD
+     p/ v41. Sem isso o SW force-cache serve os chunks antigos.
+     A camada A sozinha ja tira parse+snapshot da janela pos-2D.
+  Reversao: retirar as somas (A/B/C separaveis) e redeployar.
+"""
+import pathlib
+
+MOBILE_JS41 = ('(typeof matchMedia<"u"&&matchMedia("(pointer: coarse)")'
+             '.matches&&Math.min(innerWidth,innerHeight)<=560)')
+
+# ---------------------------------------------------------------- main
+_BG = ('__wlfSceneSeq("partida-bg",[{label:"Carregando o 3D da partida",'
+       'run:()=>rSe(),timeout:2e4,pause:200},'
+       '{label:"Carregando os comentários",run:()=>Inr(),'
+       'timeout:12e3,pause:0}],{title:"Partida aberta — terminando '
+       'de preparar",cap:35e3,escape:"Fechar aviso",bg:!0,hold:600})')
+
+_STEPS_3D = ('{label:"Carregando o 3D da partida",run:()=>rSe(),'
+             'timeout:2e4,pause:200},'
+             '{label:"Carregando os comentários",run:()=>Inr(),'
+             'timeout:12e3,pause:200},'
+             '{label:"Liberando memória",run:async()=>{'
+             'fe.evictTransientCaches(!0);await __wlfYield(250)},'
+             'timeout:5e3,pause:0,continueOnTimeout:!0}')
+
+_0_OLD = (
+    'const res=await __wlfSceneSeq("partida",['
+    '{label:"Conferindo o salvamento",run:async()=>{'
+    'try{if(fe.autosaveDue?.())await fe.flushSave(!1)}catch{}'
+    'await GGn()},timeout:2e4,pause:250,continueOnTimeout:!0},'
+    '{label:"Liberando memória",run:async()=>{'
+    'fe.evictTransientCaches(!0);await __wlfYield(200)},'
+    'timeout:5e3,pause:150,continueOnTimeout:!0},'
+    '{label:"Carregando a tela da partida",run:()=>cWe(),'
+    'timeout:2e4,pause:200,abortOnError:!0}],'
+    '{title:"Preparando a partida",cap:45e3,'
+    'escape:"Abrir sem esperar",hold:0});'
+    'const ie=res[2]||{status:"skipped"};'
+)
+_0_NEW = (
+    '/*v41-crash*/const res=await __wlfSceneSeq("partida",['
+    '{label:"Conferindo o salvamento",run:async()=>{'
+    'try{if(fe.autosaveDue?.())await fe.flushSave(!1)}catch{}'
+    'await GGn()},timeout:2e4,pause:250,continueOnTimeout:!0},'
+    '{label:"Fechando o estádio do pré-jogo",run:async()=>{'
+    'try{Ej()}catch{}await __wlfYield(350)},'
+    'timeout:5e3,pause:150,continueOnTimeout:!0},'
+    '{label:"Liberando memória",run:async()=>{'
+    'fe.evictTransientCaches(!0);await __wlfYield(200)},'
+    'timeout:5e3,pause:150,continueOnTimeout:!0},'
+    '{label:"Carregando a tela da partida",run:()=>cWe(),'
+    'timeout:2e4,pause:200,abortOnError:!0},'
+    + _STEPS_3D + '],'
+    '{title:"Preparando a partida",cap:6e4,'
+    'escape:"Abrir sem esperar",hold:0});'
+    'const ie=res[3]||{status:"skipped"};'
+)
+
+_0_OPEN_OLD = 'fe.evictTransientCaches(!0),f(!0);ie.status==="fulfilled"&&' + _BG + ';return!0}'
+_0_OPEN_NEW = '/*v41-crash*/f(!0);return!0}'
+
+_KD_OLD = (
+    'const abrir=res=>{Lo.current=!1,p(!0),Ia(!1),da(null),ot(!1),'
+    'O(null),ma?x(!0):f(!0);res?.[1]?.status==="fulfilled"&&' + _BG + '};'
+    'bT()?__wlfSceneSeq("partida",['
+    '{label:"Liberando memória",run:async()=>{'
+    'fe.evictTransientCaches(!0);await __wlfYield(200)},'
+    'timeout:5e3,pause:150,continueOnTimeout:!0},'
+    '{label:"Carregando a tela da partida",run:()=>cWe(),'
+    'timeout:2e4,pause:200}],{title:"Preparando a partida",cap:35e3,'
+    'escape:"Abrir sem esperar",hold:0}).then(abrir,()=>abrir(null))'
+)
+_KD_NEW = (
+    '/*v41-crash*/const abrir=res=>{Lo.current=!1,p(!0),Ia(!1),'
+    'da(null),ot(!1),O(null),ma?x(!0):f(!0)};'
+    'bT()?__wlfSceneSeq("partida",['
+    '{label:"Liberando memória",run:async()=>{'
+    'fe.evictTransientCaches(!0);await __wlfYield(200)},'
+    'timeout:5e3,pause:150,continueOnTimeout:!0},'
+    '{label:"Carregando a tela da partida",run:()=>cWe(),'
+    'timeout:2e4,pause:200,abortOnError:!0},'
+    + _STEPS_3D + '],{title:"Preparando a partida",cap:5e4,'
+    'escape:"Abrir sem esperar",hold:0}).then(abrir,()=>abrir(null))'
+)
+
+MAIN41_NAMED = [
+    ("0-preparo-completo-antes-de-abrir", [_0_OLD], _0_NEW),
+    ("0-sem-cadeia-de-fundo", [_0_OPEN_OLD], _0_OPEN_NEW),
+    ("kd-preparo-completo-antes-de-abrir", [_KD_OLD], _KD_NEW),
+]
+
+# Formato MAIN_PATCHES p/ somar depois das camadas v40.
+V41_MAIN_PATCHES = [(list(olds), new, 1) for _n, olds, new in MAIN41_NAMED]
+
+
+def _apply_named41(text, named, rotulo):
+    for nome, olds, new in named:
+        if new in text:
+            if text.count(new) != 1:
+                raise SystemExit(f"{rotulo}/{nome}: new ocorre "
+                                 f"{text.count(new)}x")
+            continue
+        found = [o for o in olds if text.count(o) == 1]
+        if len(found) != 1:
+            raise SystemExit(
+                f"{rotulo}/{nome}: esperado 1x, achou "
+                f"{[text.count(o) for o in olds]}")
+        text = text.replace(found[0], new)
+    return text
+
+
+def apply_main41(text):
+    """Aplica a camada A sobre o main v40. Idempotente."""
+    return _apply_named41(text, MAIN41_NAMED, "main-v40")
+
+
+# -------------------------------------------------------------- assets
+LIVEMATCH_NAMED = [
+    ("audio-preload-1-por-vez-mobile",
+     ['const s=this.preloadQueue.splice(0,4)'],
+     f'const s=this.preloadQueue.splice(0,{MOBILE_JS41}?1:4)'),
+    ("audio-preload-intervalo-600-mobile",
+     ['this.preloadTimer=window.setTimeout(t,150)'],
+     f'this.preloadTimer=window.setTimeout(t,{MOBILE_JS41}?600:150)'),
+    ("audio-preload-comeca-20s-mobile",
+     ['this.preloadTimer=window.setTimeout(t,800)'],
+     f'this.preloadTimer=window.setTimeout(t,{MOBILE_JS41}?2e4:800)'),
+]
+
+VIEW_NAMED = [
+    ("arenabg-meia-resolucao-mobile",
+     ["let canvas=t.arenaBg=document.createElement('canvas');"
+      "canvas.width=W;canvas.height=H;c=canvas.getContext(\"2d\");"],
+     "let canvas=t.arenaBg=document.createElement('canvas');"
+     f"const _s={MOBILE_JS41}?.5:1;"
+     "canvas.width=Math.round(W*_s);canvas.height=Math.round(H*_s);"
+     "c=canvas.getContext(\"2d\");c.scale(_s,_s);"),
+    ("arenabg-desenha-escalado",
+     ["g.drawImage(t.arenaBg,0,0);"],
+     "g.drawImage(t.arenaBg,0,0,W,H);"),
+]
+
+ASSET_PATCHES_41 = {
+    "LiveMatchView-*.js": LIVEMATCH_NAMED,
+    "view-*.js": VIEW_NAMED,
+}
+
+# Somar a WLF_HEAL_URLS do entrada, antes do main (item 3 acima).
+HEAL_URLS_41 = [
+    "/assets/LiveMatchView-D83rk7mG.js",
+    "/assets/view-BsBhbD_U.js",
+]
+
+
+def apply_livematch(text):
+    return _apply_named41(text, LIVEMATCH_NAMED, "LiveMatchView")
+
+
+def apply_view(text):
+    return _apply_named41(text, VIEW_NAMED, "view")
+
+
+#!/usr/bin/env python3
+"""WLF v41 frente TATICAS NA PARTIDA — painel utilizavel em 844x390.
+
+Sintoma (Patrick, print v40, iPhone 13 paisagem): painel ELENCO E
+TATICA dentro da partida extremamente reduzido/cortado — opcoes
+cortadas embaixo, sem campinho visivel, botoes na borda inferior.
+
+Estrutura real (main + chunk LiveMatchView):
+  .wlf-matchmgr > .wlf-matchmgr__scroll.is-fixed (absolute inset:0,
+  overflow:hidden) > .wlf-page.wlf-squad--cards.is-phone.wlf-tacpage
+    > .wlf-squad__head > header.wlf-matchmgr__head
+        (titulo do clube + chips | .wlf-matchmgr__acts: taticas
+         salvas, descartar, desfazer, confirmar)
+    > .wlf-tac.is-phone.is-one
+        > .wlf-tac__bar   (vista com/sem bola, mentalidade, dureza;
+                           plano com/sem a bola; bolas paradas,
+                           desenhos taticos, capitaes, conselhos,
+                           instrucoes)
+        > .wlf-tac__plate (formacao + campinho .wlf-tac__pitch)
+        > .wlf-tac__squadplate (elenco/substituicoes)
+  Em 844x390 coarse: shell mobile, Te=is-phone, ce=false (um
+  campinho so, sem toolrow; com/sem bola e grupo da barra).
+
+Diagnostico (CSS reais main.orig.css + mobile-live.css v40):
+  1. Colocacao na grade empatada e perdida: o CSS principal e
+     injetado DEPOIS do mobile.css (nota da v3 no proprio
+     mobile.css) e `.wlf-tac.is-phone>.wlf-tac__bar/__plate/
+     __squadplate{grid-column:1;grid-row:auto}` (0,3,0) empata com
+     as regras mobile `.wlf-mobile .wlf-tac>.wlf-tac__*` (0,3,0) —
+     barra, campinho e elenco empilham numa coluna so nas linhas
+     `auto minmax(0,1fr)`: a barra (teto 40dvh) toma a linha 1, o
+     campinho e espremido na linha 2 e o elenco nasce abaixo da
+     dobra de um pai overflow:hidden. Sem campinho, opcoes
+     cortadas embaixo, botoes na borda inferior: o print.
+  2. Cabecalho alto: titulo 24/30 + chips quebrando em varias
+     linhas ao lado de acts com dropdown de 44px (!important dos
+     blocos antigos) — come ~1/3 dos 390px antes da grade.
+  3. Barra alta: grupos rotulo-sobre-seg com seg de 30px e botoes
+     .wlf-b--sm de 36px numa coluna estreita (placa a 57% na v8)
+     quebram um grupo por linha; o conteudo passa do teto de
+     40dvh e as opcoes de baixo ficam fora da vista, com arrasto
+     sobre seg (touch-action pan-x) que nao rola a barra.
+
+Correcao (CSS-only, paisagem baixa mobile, escopo .wlf-matchmgr —
+a tela de taticas fora da partida e a entrada nao mudam):
+  1. Grade explicita com !important: campinho fixo a esquerda
+     (252px, altura inteira), barra + elenco a direita; painel de
+     instrucoes (has-panel) idem. Nada empilha nem espreme.
+  2. Cabecalho em 1 linha fina (36px): clube + chips rolando na
+     horizontal, acts (salvas/descartar/desfazer/confirmar) sempre
+     visiveis a direita, controles de 32px.
+  3. Barra compacta estilo FM Touch: rotulo ao lado do seg,
+     seg/botoes de 30px, fonte 11.5px; mentalidade/dureza/com a
+     bola/sem bola e bolas paradas/desenhos cabem sem rolar no
+     caso tipico (contas no README/teste); aviso/lesao/conselho
+     a mais rola a barra (teto 54dvh, touch-action pan-y nela e
+     nos controles, scrollbar fina) sem esconder o elenco.
+  4. Campinho inteiro na altura util: placa em coluna (formacao
+     fina + pitch flex), board 460/560 sem esticar, ficha menor.
+  5. Elenco rola livre na coluna dele; padding do overlay curto
+     com safe-area capada — nada atras de barra nenhuma (o overlay
+     e inset:0, sem tabbar por cima).
+
+Integracao: anexar TATICAS_PARTIDA_CSS ao mobile.css DEPOIS do
+LAYOUT_CSS da v40 (MOBILE_CSS = MOBILE_CSS + TATICAS_PARTIDA_CSS
+no fim do patch-ios-save.py v40), ou aplicar_css41() sobre o CSS
+gerado. Nenhum JS/chunk novo. Reversao: retirar a frente.
+"""
+
+TATICAS_PARTIDA_CSS = r"""
+/* ===== WLF v41 frente TATICAS NA PARTIDA: painel sem corte =====
+   Paisagem baixa mobile, escopo .wlf-matchmgr (overlay da partida).
+   Grade explicita campinho|barra+elenco, cabecalho 1 linha, barra
+   compacta 30px; contas 844x390 no README da frente. */
+@media (orientation:landscape) and (max-height:560px){
+ /* overlay: respiro curto, safe-area capada (nada atras de barra) */
+ .wlf-mobile .wlf-matchmgr__scroll.is-fixed{
+   padding:4px max(4px,env(safe-area-inset-right))
+     max(4px,min(env(safe-area-inset-bottom),10px))
+     max(4px,env(safe-area-inset-left))!important;
+   overflow:hidden!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tacpage{
+   display:flex!important;flex-direction:column;gap:4px;
+   height:100%!important;min-height:0!important;overflow:hidden!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tacpage>.wlf-squad__head{flex:none!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tacpage>:not(.wlf-squad__head){
+   flex:1 1 0!important;min-height:0!important}
+ /* 2) cabecalho 1 linha fina: clube + chips | acts sempre visiveis */
+ .wlf-mobile .wlf-matchmgr__head{
+   align-items:center;gap:8px;margin-bottom:0;min-height:36px}
+ .wlf-mobile .wlf-matchmgr__title{
+   flex:1 1 0;min-width:0;flex-direction:row;align-items:center;gap:8px}
+ .wlf-mobile .wlf-matchmgr__title h2{
+   flex:none;max-width:190px;font-size:15px!important;line-height:18px;
+   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .wlf-mobile .wlf-matchmgr__title>:not(h2){
+   flex:1 1 0;min-width:0;flex-wrap:nowrap!important;
+   overflow-x:auto;overflow-y:hidden;touch-action:pan-x pan-y;
+   scrollbar-width:none;-webkit-overflow-scrolling:touch}
+ .wlf-mobile .wlf-matchmgr__title>:not(h2)::-webkit-scrollbar{display:none}
+ .wlf-mobile .wlf-matchmgr__acts{flex:none;align-items:center;gap:6px}
+ .wlf-mobile .wlf-matchmgr__acts :is(.wlf-btn,.wlf-b){
+   min-height:32px!important;height:32px;padding-inline:9px!important;
+   font-size:12px!important;white-space:nowrap;touch-action:manipulation}
+ .wlf-mobile .wlf-matchmgr__acts>.wlf-dropdown{
+   min-height:32px!important;height:32px;max-width:140px;
+   padding-inline:8px;font-size:12px!important}
+ /* 1) grade explicita: campinho esquerda altura inteira,
+       barra+elenco direita (vence o empilhamento is-phone) */
+ .wlf-mobile .wlf-matchmgr .wlf-tacpage>.wlf-tac.is-phone{
+   display:grid!important;gap:6px;height:auto!important;
+   grid-template-columns:252px minmax(0,1fr)!important;
+   grid-template-rows:auto minmax(0,1fr)!important;
+   overflow:hidden!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tac>.wlf-tac__plate{
+   grid-column:1!important;grid-row:1/-1!important;
+   display:flex!important;flex-direction:column;
+   min-height:0!important;max-height:100%!important;
+   padding:6px!important;overflow:hidden!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tac>.wlf-tac__bar{
+   grid-column:2!important;grid-row:1!important;
+   min-height:0!important;max-height:54dvh;padding:6px;
+   overflow-y:auto!important;overflow-x:hidden!important;
+   touch-action:pan-y;-webkit-overflow-scrolling:touch;
+   overscroll-behavior:contain;scroll-padding-bottom:6px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac>.wlf-tac__squadplate{
+   grid-column:2!important;grid-row:2!important;
+   display:flex!important;flex-direction:column;
+   min-height:0!important;max-height:100%!important;
+   padding:6px;overflow:hidden!important}
+ /* instrucoes/capitaes/rival: painel rola, elenco ao lado */
+ .wlf-mobile .wlf-matchmgr .wlf-tacpage>.wlf-tac.is-phone.has-panel{
+   grid-template-columns:minmax(0,1fr) 292px!important;
+   grid-template-rows:minmax(0,1fr)!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tac>.wlf-tac__panel{
+   grid-column:1!important;grid-row:1/-1!important;
+   display:flex!important;flex-direction:column;
+   min-height:0!important;max-height:100%!important;
+   padding:6px;overflow:hidden!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tac.has-panel>.wlf-tac__squadplate{
+   grid-column:2!important;grid-row:1/-1!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__panel>.wlf-tac__panelhead{
+   flex:none!important;flex-wrap:nowrap;gap:6px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__panel>:not(.wlf-tac__panelhead){
+   flex:1 1 0;min-height:0;overflow-y:auto!important;overflow-x:hidden;
+   touch-action:pan-y;-webkit-overflow-scrolling:touch;
+   overscroll-behavior:contain}
+ /* 4) campinho inteiro: formacao fina + pitch flex, sem esticar */
+ .wlf-mobile .wlf-matchmgr .wlf-tac__plate>.wlf-sechead{
+   flex:none!important;min-height:30px;padding:0 0 4px;margin:0 0 4px;
+   flex-wrap:nowrap;gap:6px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__plate>.wlf-sechead .wlf-dropdown{
+   min-height:30px!important;height:30px;min-width:0;max-width:100%;
+   padding-inline:8px;font-size:12px!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__plate .wlf-tac__pitch{
+   flex:1 1 0!important;min-height:0!important;height:auto!important;
+   display:flex!important;align-items:center;justify-content:center;
+   overflow:hidden!important;container-type:size!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__board{
+   height:100%!important;max-height:100%;width:auto!important;
+   aspect-ratio:460/560;max-width:100%;margin:0 auto}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__board>.wlf-board{
+   height:100%!important;width:100%!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__plate>.wlf-panel__foot{
+   flex:none!important;max-height:38px;overflow-y:auto!important;
+   touch-action:pan-y;padding-top:4px}
+ /* ficha menor no campinho da partida (FM Touch) */
+ .wlf-mobile .wlf-matchmgr .wlf-tac__board .wlf-token.is-card.is-gauge{
+   --g:19px;width:54px!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__board .wlf-token__nm{
+   font-size:10px!important;padding:1px 2px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__board
+   .wlf-token.is-gauge .wlf-token__role>.wlf-dropdown{
+   height:17px!important;min-height:17px!important;font-size:10px!important}
+ /* 3) barra compacta: rotulo ao lado, seg/botoes 30px */
+ .wlf-mobile .wlf-matchmgr .wlf-tac__barrow{
+   flex-wrap:wrap;align-items:center;justify-content:flex-start;
+   gap:4px 10px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__barrow+.wlf-tac__barrow{margin-top:4px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__barside{
+   flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__barside>.wlf-tac__group+.wlf-tac__group{
+   padding-left:0;border-left:0}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__group{
+   flex-direction:row;align-items:center;gap:6px;min-width:0}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__group>.wlf-ti__name{
+   flex:none;font-size:10px;line-height:12px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__bar .wlf-seg{
+   flex-wrap:nowrap!important;overflow-x:auto!important;overflow-y:hidden;
+   touch-action:pan-x pan-y;scrollbar-width:none}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__bar .wlf-seg::-webkit-scrollbar{
+   display:none}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__bar .wlf-seg__item{
+   min-height:30px!important;height:30px;padding-inline:8px!important;
+   font-size:11.5px!important;white-space:nowrap;touch-action:pan-y}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__barways{
+   flex-wrap:wrap;align-items:center;justify-content:flex-end;
+   gap:4px 6px;margin-left:auto}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__bar :is(.wlf-btn,.wlf-b){
+   min-height:30px!important;height:30px;padding-inline:10px!important;
+   font-size:11.5px!important;white-space:nowrap;touch-action:pan-y}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__bar::-webkit-scrollbar{width:4px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__bar::-webkit-scrollbar-thumb{
+   background:var(--line-strong,var(--line));border-radius:2px}
+ /* avisos/conselhos dentro da barra: compactos, rolam com ela */
+ .wlf-mobile .wlf-matchmgr .wlf-tac__notes{margin-top:4px;gap:4px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__strips{
+   grid-template-columns:minmax(0,1fr)!important;
+   margin-top:4px;padding-top:4px;max-height:none;overflow:visible}
+ /* 5) elenco: cabecalho/filtro finos, lista rola livre */
+ .wlf-mobile .wlf-matchmgr .wlf-tac__squadplate>:is(
+   .wlf-sechead,.wlf-seg,.wlf-swapside__head,.wlf-tac__livefilter){
+   flex:none!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__squadplate>.wlf-sechead{
+   min-height:28px;padding-bottom:3px;margin-bottom:3px;
+   flex-wrap:nowrap;gap:6px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__livefilter{padding-bottom:4px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__livefilter .wlf-seg__item{
+   min-height:28px!important;height:28px;padding-inline:6px!important;
+   font-size:11.5px!important}
+ .wlf-mobile .wlf-matchmgr .wlf-tac>.wlf-panel>.wlf-panel__body{
+   flex:1 1 0!important;min-height:0!important;height:auto!important;
+   overflow-y:auto!important;overflow-x:hidden;
+   touch-action:pan-y;-webkit-overflow-scrolling:touch;
+   overscroll-behavior:contain;scroll-padding-bottom:6px}
+ .wlf-mobile .wlf-matchmgr .wlf-table.wlf-tac__squad{
+   --t-row-h:32px;--t-cell-x:4px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__squad td{font-size:11.5px}
+ .wlf-mobile .wlf-matchmgr .wlf-tac__squad :is(th,td).team{
+   min-width:6.2rem!important;font-size:12px}
+}
+"""
+
+
+def aplicar_css41(css_text):
+    """Anexa TATICAS_PARTIDA_CSS ao mobile.css gerado (idempotente).
+
+    Deve rodar depois do LAYOUT_CSS da v40: escopo .wlf-matchmgr
+    nao colide com a coletiva; a ordem so importa contra os blocos
+    antigos de taticas, que este CSS vence por escopo+!important.
+    """
+    if "WLF v41 frente TATICAS NA PARTIDA" in css_text:
+        return css_text
+    return css_text + TATICAS_PARTIDA_CSS
+
+
+
+# V41_MAIN_PATCHES depois das camadas v40 (ancoras pos-v40);
+# TATICAS_PARTIDA_CSS depois da linha v40
+# "MOBILE_CSS = MOBILE_CSS + LAYOUT_CSS" (ordem v40 -> v41).
+MAIN_PATCHES = MAIN_PATCHES + V41_MAIN_PATCHES
+MOBILE_CSS = MOBILE_CSS + TATICAS_PARTIDA_CSS
+ASSET_PATCHES["LiveMatchView-*.js"] = LIVEMATCH_NAMED
+ASSET_PATCHES["view-*.js"] = VIEW_NAMED
+
+_patch_main_v40 = patch_main
+def patch_main(path):
+    _atual = open(path, encoding="utf-8").read()
+    if "/*WLF_BUILD_v41*/" in _atual and "/*v41-crash*/" in _atual:
+        print(f"{path}: main ja v41, pulando main")
+        r = patch_assets(path)
+        print(f'{path}: assets de cena patchados {r["patched"]}')
+        return
+    # Originais: a cadeia v40 aplica MAIN_PATCHES inteiro (ja com
+    # V41_MAIN_PATCHES e marcador v41) e patch_assets (ja com
+    # LiveMatchView/view). Main ja v39/v40: a cadeia para na v40
+    # e o upgrade abaixo aplica so a camada v41.
+    _patch_main_v40(path)
+    _atual = open(path, encoding="utf-8").read()
+    if "/*WLF_BUILD_v41*/" in _atual:
+        return
+    if "/*WLF_BUILD_v40*/" not in _atual:
+        raise SystemExit(f"{path}: main sem marcador v40/v41 apos v40")
+    _novo = apply_main41(_atual).replace(
+        "/*WLF_BUILD_v40*/", "/*WLF_BUILD_v41*/", 1)
+    open(path, "w", encoding="utf-8").write(_novo)
+    print(f"{path}: main v40 -> v41 (crash pos-2D)")
+    r = patch_assets(path)
+    print(f'{path}: assets de cena patchados {r["patched"]}')
+
+_patch_entrada_v40 = patch_entrada
+def patch_entrada(path):
+    try:
+        _patch_entrada_v40(path)
+    except SystemExit:
+        if "const WLF_BUILD" not in open(path, encoding="utf-8").read():
+            raise
+        print(f"{path}: entrada ja patchada, so upgrade v41")
+    _text = open(path, encoding="utf-8").read()
+    _novo = _text.replace('const WLF_BUILD = "v40";',
+                          'const WLF_BUILD = "v41";')
+    # entrada ja v40 nao tem HEAL_URLS_41: somar antes do main
+    _main_line = ('  "/assets/main-QO8AsoDG.js", '
+                  '// por ultimo: e ele que carrega o marcador')
+    for _url in HEAL_URLS_41:
+        if _url not in _novo:
+            if _novo.count(_main_line) != 1:
+                raise SystemExit(
+                    f"{path}: linha do main no heal "
+                    f"{_novo.count(_main_line)}x")
+            _novo = _novo.replace(
+                _main_line, f'  "{_url}",\n' + _main_line)
+    if _novo != _text:
+        open(path, "w", encoding="utf-8").write(_novo)
+        print(f"{path}: entrada v40 -> v41 (build + heal partida)")
 
 if __name__ == "__main__":
     patch_main(sys.argv[1])
