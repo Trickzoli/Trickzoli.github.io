@@ -1,3 +1,4 @@
+# v41 retry: deploy-pages falhou por artefato nao encontrado (infra GitHub), patch identico
 #!/usr/bin/env python3
 """WLF v29 cache/PWA + render FUNCOES (2026-12-29) sobre a v28: ver camada V29 no fim.\n\n--- historico ---\nWLF v22 base.players (2026-12-28) sobre a v21: camada L9 revertivel
 (remover ENXUTA_PATCHES_L9 volta a v21). Erro exato no iPhone ao clicar
