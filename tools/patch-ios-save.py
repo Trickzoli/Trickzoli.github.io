@@ -1460,6 +1460,361 @@ MOBILE_CSS = MOBILE_CSS + PAINEL_FUNCOES_CSS
 _p = list(PAINEL_FUNCOES_PATCHES[2]); _p[0] = ['t5(A.situation)&&A.roles?.includes("attack")&&m.jsxs("div",{ref:intentRef,style:{display:"flex",flexDirection:"column",gap:"var(--space-2)"},children:[m.jsx("span",{className:"wlf-ti__name",title:w("splan.intent.tip"),children:w("splan.intent")}),m.jsx(Pl,{label:w("splan.intent"),className:"wlf-draw__grid",children:["direct","flick","mixed"].map(xe=>m.jsx(vi,{selected:(A.intent??"direct")===xe,title:w("splan.intent.tip"),onClick:()=>N({...A,intent:xe==="direct"?void 0:xe}),children:w(`splan.intent.${xe}`)},xe))}),(A.intent==="flick"||A.intent==="mixed")&&m.jsxs(m.Fragment,{children:[m.jsx("span",{className:"wlf-ti__name",children:w("splan.intent.to")}),m.jsx(_n,{label:w("splan.intent.to"),value:A.intentTo?String(A.intentTo):"",options:[{id:"",label:w("rolepick.auto")},...t.slice(1).map((xe,We)=>({id:String(We+1),label:le(We+1)})).filter(xe=>A.roles?.[Number(xe.id)]!=="attack")],onChange:xe=>N({...A,intentTo:xe?Number(xe):void 0})})]})]}),famBpBlock(A,famI,e.length),']; PAINEL_FUNCOES_PATCHES[2] = tuple(_p)
 MAIN_PATCHES[-len(PAINEL_FUNCOES_PATCHES)+2] = PAINEL_FUNCOES_PATCHES[2]
 
+# ---- v30 posicao automatica + adversario na area ----
+# WLF v30 frente B — posicionamento automatico por funcao (bola parada
+# ofensiva: cornerFor + freeKickFor, mesmo painel FUNCOES).
+#
+# Integracao (coordenador): colar este bloco no fim do
+# tools/patch-ios-save.py (base v29) e somar DEPOIS de
+# PAINEL_FUNCOES_PATCHES (as ancoras sao o codigo que a v28 criou):
+#     MAIN_PATCHES = MAIN_PATCHES + POSICAO_PATCHES
+# Reversao: remover a soma. Sem CSS, sem entrada, sem formato de save
+# novo (so escreve board.ours[slot] = {x,y}, que ja existe).
+#
+# Regra de ouro (pedido do Patrick): reposiciona SOMENTE no evento de
+# atribuicao/mudanca de funcao (seletor do FUNCOES, ferramenta Funcao
+# tocando no puck, troca de INTENCAO, troca de ESCORA PRA). Nunca em
+# render/reabertura/troca de selecao — arrasto manual posterior fica.
+# Limpar a funcao ("—" / tocar de novo) nao move ninguem; trocar de
+# funcao de novo reposiciona. Ver auditoria.md nesta pasta.
+#
+# Coordenadas do board: x 0..90 (ud), y 0..120 (zh); ofensivo ataca o
+# gol de CIMA (y=0), bola do escanteio em (89,1) ou espelhada (1,1),
+# goleiro proprio em (45,116). Conversao do motor (Yre): d=y/120*105 m
+# do gol atacado, o=(x-45)/90*68 m do centro. Marca do penalti y=12,6;
+# borda da area y=18,9 (16,5 m); meio-campo y=60.
+
+_POS_HELPER = """/*v30 posicao automatica por funcao: so no evento de atribuicao*/
+const __posFor=(__role,__pos,__intent)=>{if(!A||!t5(A.situation)||!X)return null;const s=(X.ball?.x??89)>=45?1:-1,by=X.ball?.y??0,it=__intent??A.intent??"direct",atk=__slotsOf("attack")[0],ap=atk&&X.ours[atk]?X.ours[atk]:{x:45,y:12};switch(__role){case "attack":return it==="flick"?{x:45+s*6,y:8}:it==="mixed"?{x:45+s*3,y:10}:{x:45,y:12};case "attack2":return{x:45-s*8,y:9};case "escora":return{x:45-s*5,y:10};case "block":return{x:ap.x+(__pos?s*-4.5:s*4.5),y:Math.max(4,ap.y-(__pos?2:2.5))};case "decoy":return{x:45-s*14,y:12};case "decoy2":return{x:45+s*15,y:15};case "edge":return __pos?{x:45+s*7,y:25}:{x:45-s*6,y:24};case "rest":return{x:__pos?54:36,y:Math.max(62,Math.min(76,by+24))};default:return null}};
+const __posBoard=(__slot,__target,__base)=>{const bd0=__base??X;if(!bd0||!__target||__slot<=0||!bd0.ours?.[__slot])return null;const bd=SS(bd0),old=bd.ours[__slot],offs=[[0,0],[4,2],[-4,2],[7,-1],[-7,-1],[0,5],[0,-4]];let tgt=null;for(const[dx,dy]of offs){const c={x:Math.max(3,Math.min(87,__target.x+dx)),y:Math.max(3,Math.min(116,__target.y+dy))};if(bd.ours.every((p,i)=>i===__slot||Math.hypot(p.x-c.x,p.y-c.y)>=3.2)){tgt=c;break}}tgt??={x:Math.max(3,Math.min(87,__target.x)),y:Math.max(3,Math.min(116,__target.y))};bd.ours[__slot]=tgt;const near=(p,q)=>Math.hypot(p.x-q.x,p.y-q.y)<.7;bd.shapes=bd.shapes.map(sh=>{if(sh.kind!=="arrow")return sh;const pts=sh.pts.map(p=>({...p}));let ch=!1;if(near(pts[0],old)&&(!sh.thick||!(bd.ball&&near(pts[0],bd.ball)))){pts[0]={...tgt};ch=!0}if(sh.thick&&near(pts[pts.length-1],old)){pts[pts.length-1]={...tgt};ch=!0}return ch?{...sh,pts}:sh});return bd};
+"""
+
+POSICAO_PATCHES = [
+    # 1) Helper + __setRole (seletores do painel FUNCOES): ao atribuir
+    #    um jogador novo a linha, ele vai para a posicao tipica no
+    #    mesmo F() que grava roles (undo desfaz funcao+posicao juntos).
+    #    Base e X (board exibido, com batedor ja trocado), nao A.board:
+    #    persistir A.board moveria o puck errado quando o batedor
+    #    automatico trocou posicoes (Wze). Mesmo precedente do arrasto
+    #    manual (O(boardExibido) preservando customKicker).
+    [[
+        'const __setRole=(__role,__pos,__val)=>{if(!A)return;'
+        'const We=Array(11).fill(null);'
+        '__roleSlots.forEach((__r,__idx)=>We[__idx]=__r??null);'
+        'const __cur=__slotsOf(__role);'
+        'if(__cur[__pos])We[__cur[__pos]]=null;'
+        'const __slot=Number(__val)||0;'
+        'if(__slot>0)We[__slot]=__role;'
+        'F(A.board,We);setSelM(__slot||-1)};'
+    ],
+     _POS_HELPER +
+     'const __setRole=(__role,__pos,__val)=>{if(!A)return;'
+     'const We=Array(11).fill(null);'
+     '__roleSlots.forEach((__r,__idx)=>We[__idx]=__r??null);'
+     'const __cur=__slotsOf(__role);'
+     'if(__cur[__pos])We[__cur[__pos]]=null;'
+     'const __slot=Number(__val)||0;'
+     'if(__slot>0)We[__slot]=__role;'
+     'const __bd=__slot>0&&__slot!==__cur[__pos]'
+     '?__posBoard(__slot,__posFor(__role,__pos)):null;'
+     'F(__bd??A.board,We,__bd?A.customKicker:void 0);'
+     'setSelM(__slot||-1)};',
+     1],
+
+    # 2) INTENCAO: trocar direct/flick/mixed leva o ATACAR ja atribuido
+    #    para a zona da intencao (penalti / primeiro pau / entre os
+    #    dois). Sem ATACAR, so grava a intencao, como antes. Usa N()
+    #    (sem snapshot de undo), igual ao handler atual de intencao.
+    [[
+        'onChange:__val=>A&&N({...A,intent:__val==="direct"?void 0:__val})'
+    ],
+     'onChange:__val=>{if(!A)return;const __atk=__slotsOf("attack")[0];'
+     'const __bd=__atk?__posBoard(__atk,__posFor("attack",0,__val)):null;'
+     'N({...A,...(__bd?{board:__bd}:{}),'
+     'intent:__val==="direct"?void 0:__val})}',
+     1],
+
+    # 3) ESCORA PRA: o recebedor do desvio vai para a zona central/
+    #    segundo pau; se a intencao ainda era direct (undefined) e vira
+    #    flick por este seletor, o ATACAR vai junto para o primeiro
+    #    pau (mesmo evento). Limpar ("—") nao move ninguem.
+    [[
+        'onChange:__val=>A&&N({...A,intentTo:__val?Number(__val):void 0,'
+        '...(__val&&!A.intent?{intent:"flick"}:{})})'
+    ],
+     'onChange:__val=>{if(!A)return;const __slot=Number(__val)||0;'
+     'let __bd=__slot?__posBoard(__slot,__posFor("escora",0)):null;'
+     'const __atk=__slotsOf("attack")[0];'
+     'if(__slot&&!A.intent&&__atk&&__atk!==__slot)'
+     '__bd=__posBoard(__atk,__posFor("attack",0,"flick"),__bd??X)??__bd;'
+     'N({...A,...(__bd?{board:__bd}:{}),intentTo:__slot||void 0,'
+     '...(__val&&!A.intent?{intent:"flick"}:{})})}',
+     1],
+
+    # 4) Ferramenta Funcao tocando no puck (handler Y): atribuir/trocar
+    #    move igual ao painel; tocar de novo (desliga) nao move.
+    #    __posFor/__posBoard sao const declarados mais abaixo no mesmo
+    #    componente — seguro: Y so roda em clique, depois do render
+    #    inteiro (sem TDZ). Defensivo: __posFor devolve null e o
+    #    comportamento e o de antes, byte a byte no efeito.
+    [[
+        '__cnt--)})}F(A.board,We),setSelM(xe)'
+    ],
+     '__cnt--)})};'
+     'const __bd=We[xe]?__posBoard(xe,__posFor(ba,'
+     'We.filter((ra,sa)=>ra===ba&&sa<xe).length)):null;'
+     'F(__bd??A.board,We,__bd?A.customKicker:void 0),setSelM(xe)',
+     1],
+]
+
+#!/usr/bin/env python3
+"""WLF v30 frente A — ADVERSÁRIO NA ÁREA no desenhador de escanteio ofensivo.
+
+Formato igual ao MAIN_PATCHES do patch-ios-save.py v29: lista de
+([olds...], new, want). Integrar DEPOIS da v29 (todas as âncoras também
+ocorrem 1x no main.orig.js, conferido — original->v30 e v29->v30 funcionam).
+CSS: anexar ADVERSARIO_CSS ao fim do MOBILE_CSS (depois do V29B_CSS).
+Sem push/deploy aqui. Não muda formato de save: o overlay é calculado na
+renderização e nunca gravado no plano (board.theirs salvo fica intacto).
+
+O que faz (só situation==="cornerFor"):
+  - Chip no canto do campinho (lado oposto ao da bola): "ADVERSÁRIO · MISTA"
+    + nome do próximo adversário / "estimativa do motor". Toque liga/desliga
+    (ligado por padrão; estado local do RZn, não persiste).
+  - Discos azuis pointer-events:none sobre o campo: goleiro (G), zonais (Z)
+    nos spots reais do motor (lae), marcadores homem a homem (H) do lado do
+    gol de cada ameaça, com linha tracejada até o homem marcado, marcador da
+    curta (C) e saída de contra-ataque (S). Suprime os ímãs cinza genéricos
+    (board.theirs) enquanto o overlay está ligado; desligado, volta o
+    comportamento atual.
+  - Tipo de marcação e XI do próximo adversário vêm de fe.nextUserMatch() +
+    kf() (mesma função que gera as táticas da IA) dentro de try/catch;
+    qualquer falha cai no genérico MISTA (padrão do motor, ver auditoria.md).
+
+Mapa dos patches:
+  A1 helper global __wlfOppInfo/__wlfOppBuild antes do RZn.
+  A2 ULa ganha prop opp.
+  A3 chip liga/desliga dentro do campo (antes do svg).
+  A4 linhas marcador->homem dentro do svg existente (viewBox 90x120).
+  A5 suprime theirs genérico quando overlay ligado.
+  A6 discos do adversário depois dos nossos, antes da bola.
+  A7 RZn: estado showOpp (ligado) + oppInfo memoizado 1x por montagem.
+  A8 RZn: calcula __opp antes do return (recalcula a cada arrasto, O(11)).
+  A9 RZn passa opp para o ULa do plano.
+"""
+
+# ------------------------------------------------------------------ A1 helper
+# __wlfOppInfo: próximo adversário + esquema + XI provável (kf = táticas IA).
+# __wlfOppBuild: puro/testável; board/Q/roles/men/kicker/info/known/show.
+_HELPER = r'''
+const __wlfOppInfo=()=>{try{
+const st=fe.peekState();if(!st||!st.userTeamId)return null;
+const mt=fe.nextUserMatch();if(!mt)return null;
+const oppId=mt.homeTeamId===st.userTeamId?mt.awayTeamId:mt.homeTeamId;
+const team=gs(st).get(oppId);if(!team)return null;
+const squad=st.playersMap?.[oppId]??[];if(!squad.length)return null;
+const tac=kf(team,squad,team.leagueId);
+const byId=new Map(squad.map(p=>[p.id,p]));
+const xi=(tac.lineup??[]).map(id=>byId.get(id)).filter(Boolean);
+if(xi.length<11)return null;
+const at=p=>{try{return Wd(p)??{}}catch{return{}}};
+const gk=xi.find(p=>p.position==="GK")??xi[0];
+let out=xi.filter(p=>p!==gk).map(p=>({n:p.number??null,pos:p.position??"",
+score:(at(p).aerial??.5)+(at(p).marking??.5),pace:at(p).pace??.5}));
+const fw=out.filter(d=>d.pos==="FW").sort((a,b)=>b.pace-a.pace)[0]??null;
+if(fw)out=out.filter(d=>d!==fw);
+out.sort((a,b)=>b.score-a.score);
+const mk=tac.detail?.setMarking??tac.instructions?.setMarking??
+{man:"MAN",mixed:"MIXED",zonal:"ZONAL"}[tac.setPieces?.cornerAgainst];
+const ownAerial={};
+for(const p of st.playersMap?.[st.userTeamId]??[])
+if(p.number!=null)ownAerial[p.number]=at(p).aerial??.5;
+return{name:team.name??"",label:mk==="MAN"?"HOMEM A HOMEM":mk==="ZONAL"?"ZONAL":"MISTA",
+zonal:mk==="MAN"?1:mk==="ZONAL"?10:3,gkN:gk?.number??null,defs:out,
+outlet:fw?{n:fw.n}:null,ownAerial};
+}catch{return null}};
+const __wlfOppBuild=(board,Q,roles,men,kicker,info,known,show)=>{
+if(!board||!Q||Q.kind!=="CORNER"||!Q.own)return null;
+const side=board.ball&&board.ball.x<45?-1:1;
+const head={label:info?info.label:"MISTA",
+sub:info&&info.name?info.name+" · estimativa":"estimativa do motor",
+side:side<0?"right":"left"};
+if(!show)return{...head,men:[],hidden:!0};
+const toXY=(d,o)=>({x:Math.max(2.5,Math.min(87.5,45+o*side/68*90)),
+y:Math.max(2.8,Math.min(63,d/105*120))});
+const lae=[[5.2,.3],[5,-2.8],[5.4,2.2],[8,2],[8.2,-2.6],[3,5.2],[11.5,.5],
+[12.3,8.2],[11.8,12],[7.5,-7]];
+const zonalN=info?.zonal??3;
+let defs=info?.defs?.length?[...info.defs]:
+Array.from({length:9},(_,i)=>({n:null,score:9-i}));
+let shortDef=null;
+if(Q.short!=null&&defs.length>zonalN+1)shortDef=defs.pop();
+const out=[{kind:"gk",n:info?.gkN??null,badge:"G",tag:"GOL",...toXY(1.6,.15)}];
+let di=0;const take=()=>defs[di++]??{n:null};
+for(let i=0;i<Math.min(zonalN,defs.length);i++){
+const d=take(),s=lae[Math.min(i,lae.length-1)];
+out.push({kind:"zonal",n:d.n,badge:"Z",...toXY(s[0],s[1])});}
+const goalSide=t=>{const vx=45-t.x,vy=-t.y,l=Math.hypot(vx,vy)||1;
+return{x:Math.max(2.5,Math.min(87.5,t.x+vx/l*4.8)),
+y:Math.max(2.8,Math.min(63,t.y+vy/l*4.8))}};
+const threats=Q.men.map((mn,i)=>({i,mn,role:roles?.[i]??mn.role??null}))
+.filter(({i,mn,role})=>i>0&&i!==kicker&&i!==Q.short&&
+(role==="attack"||role==="decoy"||(!role&&mn.d<32)))
+.sort((a,b)=>{
+const sc=t=>(info?.ownAerial?.[men?.[t.i]?.n]??
+(t.role==="attack"?.85:t.role==="decoy"?.8:.6))+
+(t.role==="decoy"?.15*(known??1):0)+(t.role==="attack"?.02:0);
+return sc(b)-sc(a);});
+for(const t of threats){if(di>=defs.length)break;
+const d=take(),a=t.mn.to??t.mn,target=toXY(a.d,a.o);
+out.push({kind:"man",n:d.n,badge:"H",link:target,...goalSide(target)});}
+let extra=0;
+while(di<defs.length){const d=take(),
+s=lae[Math.min(zonalN+extra,lae.length-1)];extra++;
+out.push({kind:"zonal",n:d.n,badge:"Z",...toXY(s[0],s[1])});}
+if(shortDef&&Q.short!=null&&Q.men[Q.short]){
+const a=Q.men[Q.short].to??Q.men[Q.short],target=toXY(a.d,a.o);
+out.push({kind:"short",n:shortDef.n,badge:"C",tag:"CURTA",link:target,
+...goalSide(target)});}
+if(!info||info.outlet)out.push({kind:"outlet",n:info?.outlet?.n??null,
+badge:"S",tag:"SAÍDA",...toXY(48.5,-4)});
+return{...head,men:out};};
+'''
+
+_ULA_SIG = ('function ULa({board:e,onChange:a,men:t,kit:o,cloth:n,tool:r,half:i,'
+            'ballWays:s=2,lockedBall:l=!1,lockedPlayers:c,carrierIndex:d=-1,'
+            'gluePlayerToBall:u=-1,constrainBall:f,reachRadius:h,'
+            'zoneHighlight:p,allowKeeperPass:y=!1,allowKeeperRun:g=!1,'
+            'defRoles:b,onClickMan:_')
+
+ADVERSARIO_PATCHES = [
+    # A1 helper antes do RZn
+    [['const Yda=["mixed","zonal","man"];function RZn('],
+     'const Yda=["mixed","zonal","man"];' + _HELPER + 'function RZn(', 1],
+    # A2 prop opp no ULa
+    [[_ULA_SIG], _ULA_SIG + ',opp:__opp', 1],
+    # A3 chip dentro do campo, antes do svg
+    [['children:[m.jsxs("svg",{className:"wlf-draw__svg"'],
+     'children:[__opp&&m.jsxs("button",{type:"button",'
+     'className:`wlf-splan__oppchip is-${__opp.side}`,'
+     'title:"Adversário na área (estimativa do motor) — toque para '
+     'mostrar/ocultar",onPointerDown:ee=>ee.stopPropagation(),'
+     'onClick:()=>__opp.onToggle?.(),children:[__opp.hidden?'
+     '"ADVERSÁRIO oculto":`ADVERSÁRIO · ${__opp.label}`,'
+     'm.jsx("small",{children:__opp.hidden?"toque para mostrar":__opp.sub})]}),'
+     'm.jsxs("svg",{className:"wlf-draw__svg"', 1],
+    # A4 linhas marcador->homem no svg
+    [['ce.length>=2&&ce.map((ee,te)=>{'],
+     '__opp?.men?.filter(ee=>ee.link).map((ee,te)=>m.jsx("line",'
+     '{className:"wlf-splan__opplink",x1:ee.x,y1:ee.y,x2:ee.link.x,'
+     'y2:ee.link.y},`opp-link-${te}`)),'
+     'ce.length>=2&&ce.map((ee,te)=>{', 1],
+    # A5 suprime theirs genérico com overlay ligado
+    [['e.theirs?.map((ee,te)=>{const ge=j(te);'],
+     '(!__opp?.men?.length&&e.theirs)?.map((ee,te)=>{const ge=j(te);', 1],
+    # A6 discos do adversário antes da bola (depois dos nossos)
+    [['Y&&m.jsx("span",{className:`wlf-draw__magnet wlf-draw__ball'],
+     '__opp?.men?.map((ee,te)=>m.jsxs("span",'
+     '{className:`wlf-splan__opp is-${ee.kind}`,style:V(ee),'
+     '"aria-hidden":!0,children:[ee.n??ee.badge,'
+     'm.jsx("span",{className:"wlf-splan__oppbadge",children:ee.badge}),'
+     'ee.tag&&m.jsx("span",{className:"wlf-splan__opptag",'
+     'children:ee.tag})]},`opp-${te}`)),'
+     'Y&&m.jsx("span",{className:`wlf-draw__magnet wlf-draw__ball', 1],
+    # A7 estado + info memoizada no RZn
+    [['[v,k]=J.useState(null),A=e.find(xe=>xe.id===c)'],
+     '[v,k]=J.useState(null),[__showOpp,__setShowOpp]=J.useState(!0),'
+     '__oppInfo=J.useMemo(()=>__wlfOppInfo(),[]),'
+     'A=e.find(xe=>xe.id===c)', 1],
+    # A8 calcula __opp antes do return do RZn
+    [['return m.jsxs("div",{className:"wlf-splan",'
+      '"data-guide-subpage":"tactics_setpieces"'],
+     'const __opp=A&&A.situation==="cornerFor"&&X?'
+     '(()=>{const __o=__wlfOppBuild(X,Q,A.roles,t,ae,__oppInfo,'
+     'r?.(A.id)??1,__showOpp);'
+     'return __o?{...__o,onToggle:()=>__setShowOpp(!__showOpp)}:null})():null;'
+     'return m.jsxs("div",{className:"wlf-splan",'
+     '"data-guide-subpage":"tactics_setpieces"', 1],
+    # A9 passa opp ao ULa
+    [['onClickMan:Y'], 'onClickMan:Y,opp:__opp', 1],
+]
+
+ADVERSARIO_CSS = r'''
+/* v30 frente A: adversario na area (overlay do desenhador de escanteio).
+   Discos azuis sem pointer-events: arrasto dos nossos intacto. */
+.wlf-splan__opp{
+  position:absolute;transform:translate(-50%,-50%);
+  width:26px;height:26px;border-radius:50%;
+  display:grid;place-items:center;
+  background:#1d4ed8;color:#fff;
+  font:800 11px/1 var(--font-sans);font-variant-numeric:tabular-nums;
+  border:2px solid #dbeafe;
+  box-shadow:0 1px 4px rgba(2,6,23,.55);
+  pointer-events:none;z-index:4;opacity:.96;
+}
+.wlf-splan__opp.is-zonal{background:#2563eb}
+.wlf-splan__opp.is-man{background:#1e3a8a}
+.wlf-splan__opp.is-gk{background:#0f766e}
+.wlf-splan__opp.is-short,.wlf-splan__opp.is-outlet{
+  background:#334155;width:22px;height:22px;font-size:10px;opacity:.88;
+}
+.wlf-splan__oppbadge{
+  position:absolute;right:-6px;top:-6px;
+  min-width:13px;height:13px;padding:0 2px;border-radius:999px;
+  display:grid;place-items:center;
+  background:#eff6ff;color:#1d4ed8;border:1px solid #93c5fd;
+  font:800 8px/1 var(--font-sans);pointer-events:none;
+}
+.wlf-splan__opptag{
+  position:absolute;left:50%;top:calc(100% + 1px);
+  transform:translateX(-50%);
+  padding:1px 3px;border-radius:3px;white-space:nowrap;
+  background:rgba(15,23,42,.82);color:#fff;
+  font:700 8px/1.25 var(--font-sans);pointer-events:none;
+}
+.wlf-splan__opplink{
+  stroke:#60a5fa;stroke-width:.55;stroke-dasharray:1.6 1.2;
+  opacity:.85;pointer-events:none;
+}
+.wlf-splan__oppchip{
+  position:absolute;top:6px;z-index:6;
+  max-width:168px;padding:5px 7px;border-radius:8px;text-align:left;
+  background:rgba(15,23,42,.84);color:#fff;
+  border:1px solid rgba(147,197,253,.75);
+  font:800 10px/1.25 var(--font-sans);cursor:pointer;
+  touch-action:manipulation;
+}
+.wlf-splan__oppchip.is-left{left:6px}
+.wlf-splan__oppchip.is-right{right:6px}
+.wlf-splan__oppchip small{
+  display:block;font-weight:600;font-size:9px;opacity:.85;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+@media (orientation:landscape) and (max-height:560px){
+  .wlf-splan__opp{width:24px;height:24px;font-size:10px}
+  .wlf-splan__opp.is-short,.wlf-splan__opp.is-outlet{
+    width:20px;height:20px;font-size:9px}
+  .wlf-splan__oppchip{padding:6px;font-size:9.5px;max-width:132px;min-height:36px}
+}
+'''
+
+
+def aplicar(text):
+    """Aplica ADVERSARIO_PATCHES como o patch_main da v29 (idempotente)."""
+    for olds, new, want in ADVERSARIO_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+MAIN_PATCHES = MAIN_PATCHES + POSICAO_PATCHES + ADVERSARIO_PATCHES
+MOBILE_CSS = MOBILE_CSS + ADVERSARIO_CSS
+
 def patch_main(path):
     text = open(path, encoding='utf-8').read()
     for idx, (olds, new, want) in enumerate(MAIN_PATCHES):
@@ -1506,7 +1861,7 @@ def patch_main(path):
 #
 # Opcional, recomendado: embutir o marcador exato da build no main,
 # somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
-#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v29*/function hb(e,a=!1){", 1]]
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v30*/function hb(e,a=!1){", 1]]
 # (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
 # aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
 
@@ -1549,7 +1904,7 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v29";
+const WLF_BUILD = "v30";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
@@ -1785,7 +2140,7 @@ def patch_entrada_v29(text):
 V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
 
 V29_MAIN_PATCHES = [
-  [["function hb(e,a=!1){"], "/*WLF_BUILD_v29*/function hb(e,a=!1){", 1],
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v30*/function hb(e,a=!1){", 1],
   [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
   [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
     "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
