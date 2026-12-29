@@ -3460,6 +3460,233 @@ def aplicar(text):
 MAIN_PATCHES = MAIN_PATCHES + SETAS_PATCHES + SELOS_PATCHES
 MOBILE_CSS = MOBILE_CSS + SETAS_CSS + SELOS_CSS
 
+# ---- v35: zoom/pinca/pan sem re-render por pointermove ----
+#!/usr/bin/env python3
+"""WLF v35 — frente-gesto: crash ao dar zoom (pinca/pan) no campinho.
+
+Causa (v33/v34): __zoomPM chamava __setZoomView a CADA pointermove
+(iOS dispara ate ~120/s) e getBoundingClientRect() a cada evento.
+Cada setState re-renderizava o ULa inteiro (board de ate 1190x1666px
+em cqw, ~22 discos com face, adversario, setas SVG, rotulos,
+indicadores, painel FUNCOES) e mudava as CSS vars --wlf-zoom-k/l/t,
+forcando layout+paint da subarvore gigante a cada evento, com
+leitura de rect logo depois (layout thrash). Num aparelho ja no
+limite de memoria (mundo+mod residentes), o pico de layout/paint
+repetido derruba a aba (jetsam) — "as vezes crasha ao dar zoom".
+
+Correcao, sem mudar gesto nem coordenadas:
+  - Durante o gesto NENHUM setState: a vista calculada vai p/ um ref
+    e e aplicada no maximo 1x por frame (requestAnimationFrame)
+    direto nas CSS vars do half (DOM), sem re-render React.
+  - Rect do pitch medido 1x no inicio do gesto (cache), nunca por
+    move. Delta minimo (<1px de pinca/pan) nem agenda frame.
+  - Commit unico no fim do gesto (pointerup/cancel, ou pinca que
+    vira 1 dedo): 1 setState com a vista final. Botoes +/- e
+    Ampliar/Campo inteiro descartam pendencia antes de aplicar.
+  - Tamanho dos discos (--wlf-puck/--wlf-opp) congela durante o
+    gesto (so muda no commit): face nao reescala/redecodifica por
+    frame.
+  - Classe is-zooming no pitch durante o gesto: rotulos/tags/linhas
+    ocultos e sem sombra (menos paint), contain:paint no half.
+    Sem will-change (camada gigante residente = mais memoria).
+  - gesturestart do Safari neutralizado so enquanto o gesto nosso
+    esta ativo (guard global instalado 1x, listener passivo=false).
+  - Tudo em try/catch: falha no gesto degrada p/ vista anterior,
+    nunca derruba pagina/jogo. Cleanup: rAF cancelado e classe
+    removida no commit/cancel.
+"""
+
+_STATE_OLD = ('__zoomPtrs=J.useRef(new Map()),'
+              '__zoomGesture=J.useRef(null),')
+_STATE_NEW = ('__zoomPtrs=J.useRef(new Map()),'
+              '__zoomGesture=J.useRef(null),'
+              '__zoomLive=J.useRef(null),__zoomRaf=J.useRef(0),')
+
+_STEP_OLD = ('__zoomStep=f=>__setZoomView(vw=>__wlfZoomAnchor('
+             'vw,vw.k*f,.5,__zoomAh()/2,__zoomAh())),')
+_STEP_NEW = ('__zoomStep=f=>{try{if(__zoomRaf.current)'
+             'cancelAnimationFrame(__zoomRaf.current)}catch{}'
+             '__zoomRaf.current=0;const base=__zoomLive.current||__zoomView;'
+             '__zoomLive.current=null;'
+             '__setZoomView(__wlfZoomAnchor(base,base.k*f,.5,'
+             '__zoomAh()/2,__zoomAh()))},')
+
+# handlers PD/PM/PU da v33, verbatim (ancora unica no main v34)
+_HANDLERS_OLD = (
+    '__zoomPD=ee=>{if(!__zoomOn)return;const pts=__zoomPtrs.current;'
+    'pts.set(ee.pointerId,{x:ee.clientX,y:ee.clientY});'
+    'if(pts.size===2){const ab=[...pts.values()];'
+    '__zoomGesture.current={mode:"pinch",'
+    'd:Math.hypot(ab[0].x-ab[1].x,ab[0].y-ab[1].y)||1,view:__zoomView,'
+    'mid:{x:(ab[0].x+ab[1].x)/2,y:(ab[0].y+ab[1].y)/2}};'
+    'N(null);A(null);E(-1);ee.stopPropagation();return}'
+    'if(pts.size===1&&(r==="move"||r==="none")&&'
+    '!ee.target?.closest?.(".wlf-draw__magnet,button,input"))'
+    '__zoomGesture.current={mode:"pan",x:ee.clientX,y:ee.clientY,'
+    'view:__zoomView}},'
+    '__zoomPM=ee=>{const pts=__zoomPtrs.current;'
+    'if(!pts.has(ee.pointerId))return;'
+    'pts.set(ee.pointerId,{x:ee.clientX,y:ee.clientY});'
+    'const g=__zoomGesture.current,el=__zoomPitch();'
+    'if(!g||!el||!el.clientWidth)return;'
+    'const rect=el.getBoundingClientRect(),ah=rect.height/rect.width;'
+    'if(g.mode==="pinch"&&pts.size>=2){const ab=[...pts.values()],'
+    'd=Math.hypot(ab[0].x-ab[1].x,ab[0].y-ab[1].y)||1,'
+    'mid={x:(ab[0].x+ab[1].x)/2,y:(ab[0].y+ab[1].y)/2};'
+    'let vw=__wlfZoomAnchor(g.view,g.view.k*d/g.d,'
+    '(g.mid.x-rect.left)/rect.width,(g.mid.y-rect.top)/rect.width,ah);'
+    'vw=__wlfZoomClamp({k:vw.k,'
+    'l:vw.l+(mid.x-g.mid.x)/rect.width,'
+    't:vw.t+(mid.y-g.mid.y)/rect.width},ah);'
+    '__setZoomView(vw);ee.stopPropagation();ee.preventDefault?.()}'
+    'else if(g.mode==="pan"&&pts.size===1)'
+    '__setZoomView(__wlfZoomClamp({k:g.view.k,'
+    'l:g.view.l+(ee.clientX-g.x)/rect.width,'
+    't:g.view.t+(ee.clientY-g.y)/rect.width},ah))},'
+    '__zoomPU=ee=>{__zoomPtrs.current.delete(ee.pointerId);'
+    'if(__zoomPtrs.current.size===0)__zoomGesture.current=null;'
+    'else if(__zoomGesture.current?.mode==="pinch")'
+    '__zoomGesture.current={mode:"dead"}},'
+)
+
+_HANDLERS_NEW = (
+    # rect medido 1x por gesto; vista aplicada via CSS vars no rAF,
+    # sem setState durante o gesto; commit unico no fim.
+    '__zoomRect=()=>{try{const el=__zoomPitch();'
+    'if(!el||!el.clientWidth)return null;'
+    'const r=el.getBoundingClientRect();'
+    'return{left:r.left,top:r.top,width:r.width,ah:r.height/r.width}'
+    '}catch{return null}},'
+    '__zoomApply=vw=>{try{const el=__zoomPitch()'
+    '?.querySelector?.(".wlf-splan__half.is-zoom");if(!el)return;'
+    'const st=el.style;st.setProperty("--wlf-zoom-k",vw.k);'
+    'st.setProperty("--wlf-zoom-l",vw.l);'
+    'st.setProperty("--wlf-zoom-t",vw.t);'
+    'st.setProperty("--wlf-zoom-tx",vw.l*100+"%")}catch{}},'
+    '__zoomQueue=vw=>{__zoomLive.current=vw;'
+    'if(__zoomRaf.current)return;'
+    '__zoomRaf.current=requestAnimationFrame(()=>{'
+    '__zoomRaf.current=0;const v=__zoomLive.current;'
+    'if(v)__zoomApply(v)})},'
+    '__zoomCommit=()=>{try{if(__zoomRaf.current)'
+    'cancelAnimationFrame(__zoomRaf.current)}catch{}'
+    '__zoomRaf.current=0;const v=__zoomLive.current;'
+    '__zoomLive.current=null;'
+    'try{__zoomPitch()?.classList?.remove("is-zooming")}catch{}'
+    'if(v)__setZoomView(v)},'
+    '__zoomBegin=()=>{try{__zoomPitch()?.classList?.add("is-zooming");'
+    'if(!window.__wlfGestureGuard){window.__wlfGestureGuard=1;'
+    'document.addEventListener("gesturestart",ev=>{try{'
+    'if(document.querySelector(".wlf-splan__pitch.is-zooming"))'
+    'ev.preventDefault()}catch{}},{passive:!1})}}catch{}},'
+    '__zoomPD=ee=>{try{if(!__zoomOn)return;'
+    'if(ee.target?.closest?.("button,input"))return;'
+    'const pts=__zoomPtrs.current;'
+    'if(pts.size>=2&&!pts.has(ee.pointerId))return;'
+    'pts.set(ee.pointerId,{x:ee.clientX,y:ee.clientY});'
+    'const view=__zoomLive.current||__zoomView;'
+    'if(pts.size===2){const ab=[...pts.values()];'
+    '__zoomGesture.current={mode:"pinch",'
+    'd:Math.hypot(ab[0].x-ab[1].x,ab[0].y-ab[1].y)||1,view,'
+    'mid:{x:(ab[0].x+ab[1].x)/2,y:(ab[0].y+ab[1].y)/2},'
+    'rect:__zoomRect(),lastD:0,lastMid:null};'
+    '__zoomBegin();N(null);A(null);E(-1);'
+    'ee.stopPropagation();ee.preventDefault?.();return}'
+    'if(pts.size===1&&(r==="move"||r==="none")&&'
+    '!ee.target?.closest?.(".wlf-draw__magnet,button,input")){'
+    '__zoomGesture.current={mode:"pan",x:ee.clientX,y:ee.clientY,'
+    'view,rect:__zoomRect(),lastX:ee.clientX,lastY:ee.clientY};'
+    '__zoomBegin()}}catch{}},'
+    '__zoomPM=ee=>{try{const pts=__zoomPtrs.current;'
+    'if(!pts.has(ee.pointerId))return;'
+    'pts.set(ee.pointerId,{x:ee.clientX,y:ee.clientY});'
+    'const g=__zoomGesture.current;'
+    'if(!g||!g.rect||!g.rect.width)return;'
+    'const rect=g.rect,ah=rect.ah;'
+    'if(g.mode==="pinch"&&pts.size>=2){const ab=[...pts.values()],'
+    'd=Math.hypot(ab[0].x-ab[1].x,ab[0].y-ab[1].y)||1,'
+    'mid={x:(ab[0].x+ab[1].x)/2,y:(ab[0].y+ab[1].y)/2};'
+    'if(Math.abs(d-g.lastD)<1&&g.lastMid&&'
+    'Math.abs(mid.x-g.lastMid.x)<1&&Math.abs(mid.y-g.lastMid.y)<1)'
+    '{ee.stopPropagation();return}'
+    'g.lastD=d;g.lastMid=mid;'
+    'let vw=__wlfZoomAnchor(g.view,g.view.k*d/g.d,'
+    '(g.mid.x-rect.left)/rect.width,(g.mid.y-rect.top)/rect.width,ah);'
+    'vw=__wlfZoomClamp({k:vw.k,'
+    'l:vw.l+(mid.x-g.mid.x)/rect.width,'
+    't:vw.t+(mid.y-g.mid.y)/rect.width},ah);'
+    '__zoomQueue(vw);ee.stopPropagation();ee.preventDefault?.()}'
+    'else if(g.mode==="pan"&&pts.size===1){'
+    'if(Math.abs(ee.clientX-g.lastX)<1&&'
+    'Math.abs(ee.clientY-g.lastY)<1)return;'
+    'g.lastX=ee.clientX;g.lastY=ee.clientY;'
+    '__zoomQueue(__wlfZoomClamp({k:g.view.k,'
+    'l:g.view.l+(ee.clientX-g.x)/rect.width,'
+    't:g.view.t+(ee.clientY-g.y)/rect.width},ah))}}catch{}},'
+    '__zoomPU=ee=>{try{__zoomPtrs.current.delete(ee.pointerId);'
+    'if(__zoomPtrs.current.size===0){'
+    '__zoomGesture.current=null;__zoomCommit()}'
+    'else if(__zoomGesture.current?.mode==="pinch"){'
+    '__zoomGesture.current={mode:"dead"};__zoomCommit()}}catch{}},'
+)
+
+# Ampliar/Campo inteiro: descarta vista pendente do gesto
+_LOST_OLD = 'onPointerUpCapture:__zoomPU,onPointerCancelCapture:__zoomPU,'
+_LOST_NEW = ('onPointerUpCapture:__zoomPU,onPointerCancelCapture:__zoomPU,'
+             'onLostPointerCapture:__zoomPU,')
+
+_TOG_OLD = ('onClick:()=>{if(!__zoom)__setZoomView(__wlfZoomInit(e?.ball));'
+            '__setZoom(!__zoom)}')
+_TOG_NEW = ('onClick:()=>{__zoomLive.current=null;'
+            'if(!__zoom)__setZoomView(__wlfZoomInit(e?.ball));'
+            '__setZoom(!__zoom)}')
+
+GESTO_PATCHES = [
+    [[_STATE_OLD], _STATE_NEW, 1],
+    [[_STEP_OLD], _STEP_NEW, 1],
+    [[_HANDLERS_OLD], _HANDLERS_NEW, 1],
+    [[_LOST_OLD], _LOST_NEW, 1],
+    [[_TOG_OLD], _TOG_NEW, 1],
+]
+
+GESTO_CSS = r'''
+/* v35 frente-gesto: durante pinca/pan, menos paint por frame.
+   Rotulos/tags/linhas somem so no gesto e voltam no commit;
+   contain:paint isola o repaint no half (ja overflow:hidden).
+   Sem will-change: camada do board gigante residente custa
+   memoria, que e justamente o pico que derruba a aba. */
+@media (orientation:landscape) and (max-height:560px){
+  .wlf-mobile .wlf-splan__half.is-zoom{contain:paint}
+  .wlf-mobile .wlf-splan__pitch.is-zooming .wlf-splan__tag,
+  .wlf-mobile .wlf-splan__pitch.is-zooming .wlf-splan__opptag,
+  .wlf-mobile .wlf-splan__pitch.is-zooming .wlf-splan__flicktag,
+  .wlf-mobile .wlf-splan__pitch.is-zooming .wlf-splan__opplink,
+  .wlf-mobile .wlf-splan__pitch.is-zooming .wlf-splan__oppbadge{
+    visibility:hidden;
+  }
+  .wlf-mobile .wlf-splan__pitch.is-zooming .wlf-puck__face,
+  .wlf-mobile .wlf-splan__pitch.is-zooming .wlf-splan__opp{
+    box-shadow:none;
+  }
+}
+'''
+
+
+def aplicar(text):
+    for olds, new, want in GESTO_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+MAIN_PATCHES = MAIN_PATCHES + GESTO_PATCHES
+MOBILE_CSS = MOBILE_CSS + GESTO_CSS
+
 def patch_main(path):
     text = open(path, encoding='utf-8').read()
     for idx, (olds, new, want) in enumerate(MAIN_PATCHES):
@@ -3506,7 +3733,7 @@ def patch_main(path):
 #
 # Opcional, recomendado: embutir o marcador exato da build no main,
 # somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
-#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v34*/function hb(e,a=!1){", 1]]
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v35*/function hb(e,a=!1){", 1]]
 # (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
 # aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
 
@@ -3549,7 +3776,7 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v34";
+const WLF_BUILD = "v35";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
@@ -3785,7 +4012,7 @@ def patch_entrada_v29(text):
 V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
 
 V29_MAIN_PATCHES = [
-  [["function hb(e,a=!1){"], "/*WLF_BUILD_v34*/function hb(e,a=!1){", 1],
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v35*/function hb(e,a=!1){", 1],
   [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
   [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
     "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
