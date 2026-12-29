@@ -2980,6 +2980,486 @@ def aplicar(text):
 MAIN_PATCHES = MAIN_PATCHES + ZOOM33_PATCHES + DISCOS_PATCHES
 MOBILE_CSS = MOBILE_CSS + ZOOM33_CSS + DISCOS_CSS
 
+# ---- v34: setas so com funcao + zona discreta + selos/indicadores/chip ----
+#!/usr/bin/env python3
+"""WLF v34 frente A — setas so com algo marcado + zona da escora discreta.
+
+Base: main ja com v33 (ancoras conferidas 1x no main v33 reproduzido
+dos originais; ver auditoria.md). Integrar DEPOIS da v33:
+    MAIN_PATCHES = MAIN_PATCHES + SETAS_PATCHES
+    MOBILE_CSS   = MOBILE_CSS + SETAS_CSS     (CSS por ultimo)
+Sem formato de save novo e NENHUMA shape apagada: o motor le as setas
+salvas (trajetoria = destino da bola, corrida = movimento do homem);
+aqui so muda o que o desenhador MOSTRA. Apagar continua sendo a
+ferramenta borracha, que mostra todas as setas para poder apagar.
+
+Regras de visibilidade (so no desenhador de bola parada, i.e. quando
+defRoles vem como array; planos de momento nao tem defRoles e ficam
+identicos a v33):
+  - Corrida (amarela, fina): so aparece se a origem casa (Ky, <0,7
+    unid.) com jogador que tem funcao marcada, e o selecionado ou e
+    o batedor. Jogador sem funcao/instrucao nao ganha seta; seta cuja
+    origem nao casa com ninguem (orfa de preset/movimento) some.
+    Ferramentas corrida/borracha mostram todas (editar sem cegar).
+  - Trajetoria da bola (azul, era grossa 1,4): sempre visivel mas
+    fina/discreta (0,5, opacidade .5); destaque (0,85/.95) ao
+    selecionar o batedor ou com a ferramenta bola. Os selos de etapa
+    1/2 da cadeia curta acompanham o destaque (somem no repouso).
+  - Ligacao marcador->atacante (tracejada azul do overlay): so se o
+    alvo tem funcao (attack/decoy), e a curta, ou esta selecionado.
+    Ameaca sem funcao perto do gol nao ganha ligacao orfa.
+  - Linha/elipse da escora: mantidas (intencao+zona marcadas), mais
+    finas e com menos preenchimento via CSS.
+
+Zona da escora: rotulo no campo vira chip pequeno de uma linha
+("±1,1m") fora da elipse, do lado oposto ao centro do gol e um pouco
+abaixo do centro da zona (fora do aglomerado), com a mesma alca de
+arrasto (agora com offset: a zona nao pula para o dedo). A info
+completa ("ZONA DA ESCORA ±1,1m · ~33% · estimativa · disputa ...
+· arraste a zona") vai para o painel FUNCOES, logo abaixo da linha
+ESCORAR PARA. Para isso o calculo __flick sobe para antes de
+__funcoes (dependencias A/X/t/r/N/__oppInfo ja existem ali) e a
+copia antiga e removida; comportamento e valores identicos.
+Nao mexe em zoom/pinca/pan, drag de jogador, nem na zona arrastavel
+(onMove/clamps iguais).
+"""
+
+# Calculo __flick exato da v33 (1285 chars), para mover de lugar.
+_FLICK = 'const __flick=(()=>{try{if(!A||!X||!t5(A.situation)||(A.intent!=="flick"&&A.intent!=="mixed"))return null;const __atk=(A.roles??[]).indexOf("attack");if(__atk<=0)return null;const __atkPos=X.ours?.[__atk];if(!__atkPos||!Number.isFinite(__atkPos.x)||!Number.isFinite(__atkPos.y))return null;const __zoneOk=__z=>__z&&Number.isFinite(__z.x)&&Number.isFinite(__z.y)?{x:__z.x,y:__z.y}:null,__zone=__zoneOk(A.intentZone)??__zoneOk(A.intentTo?X.ours?.[A.intentTo]:null);if(!__zone)return null;const __n=t[__atk]?.n,__head=__oppInfo?.ownAerial?.[__n]??.65,__str=__oppInfo?.ownStrength?.[__n]??.65,__known=Math.max(0,Math.min(1,r?.(A.id)??1)),__oppBest=__oppInfo?.defs?.length?__oppInfo.defs[0].score/2:.65,__c=__wlfFlickCalc(__atkPos,__zone,__head,__str,__known,__oppBest);return{...__zone,atk:__atkPos,rx:__c.rx,ry:__c.ry,label:`ZONA DA ESCORA ±${__c.sigmaM.toFixed(1).replace(".",",")}m · ~${__c.quality}%`,sub:`estimativa · disputa ${__c.win>=.6?"favorável":__c.win>=.45?"equilibrada":"difícil"} · arraste a zona`,onMove:__pt=>{if(!__pt||!Number.isFinite(__pt.x)||!Number.isFinite(__pt.y))return;N({...A,intentZone:{x:Math.max(8,Math.min(82,Math.round(__pt.x*10)/10)),y:Math.max(3,Math.min(30,Math.round(__pt.y*10)/10))},intentTo:void 0,intent:A.intent??"flick"})}};}catch{return null}})();'
+
+# Rotulo curto no campo + info completa para o painel FUNCOES.
+_LABEL_OLD = ('label:`ZONA DA ESCORA ±${__c.sigmaM.toFixed(1)'
+              '.replace(".",",")}m · ~${__c.quality}%`,')
+_LABEL_NEW = ('label:`±${__c.sigmaM.toFixed(1).replace(".",",")}m`,'
+              'info:`ZONA DA ESCORA ±${__c.sigmaM.toFixed(1)'
+              '.replace(".",",")}m · ~${__c.quality}%`,')
+
+# Helpers de visibilidade, inseridos junto de ce=W() no ULa (G e o
+# render so chamam depois, entao o closure enxerga tudo inicializado).
+_VIS = (
+    'ce=W(),__splanArrows=Array.isArray(b),'
+    '__manAt=__pt=>e.ours.map((__p,__i)=>__i)'
+    '.filter(__i=>__i>0&&Ky(__pt,e.ours[__i])),'
+    '__ballHot=(selM>=0&&selM===d)||r==="ball",'
+    '__runHot=__ee=>__manAt(__ee.pts[0]).some(__i=>__i===selM),'
+    '__arrowShow=__ee=>{if(__ee.kind!=="arrow"||!__splanArrows)'
+    'return!0;if(r==="eraser"||r==="run"||__ee.thick)return!0;'
+    'return __manAt(__ee.pts[0])'
+    '.some(__i=>b[__i]||__i===selM||__i===d)},ue=')
+
+# Espessura/opacidade no render G: trajetoria fina, corrida discreta,
+# destaque so no selecionado/batedor; rascunho (te===null) cheio.
+_G_OLD = 'he={stroke:ge,strokeWidth:ee.thick?1.4:.75,strokeDasharray:'
+_G_NEW = (
+    'he={stroke:ge,strokeWidth:ee.thick'
+    '?(__splanArrows?(__ballHot?.85:.5):1.4)'
+    ':(__splanArrows&&ee.kind==="arrow"'
+    '?(__runHot(ee)?.75:.55):.75),'
+    'opacity:te===null||!__splanArrows?1'
+    ':ee.thick?(__ballHot?.95:.5)'
+    ':ee.kind==="arrow"?(__runHot(ee)?.95:.6):1,'
+    'strokeDasharray:')
+
+# Chip da zona: fora da elipse, lado oposto ao centro, arrasto com
+# offset (zona nao pula), texto curto de uma linha.
+_TAG_OLD = (
+    '__flick&&m.jsxs("span",{className:"wlf-splan__flicktag",'
+    'style:V(__flick),title:"Zona da escorada — arraste para posicionar. "'
+    '+__flick.sub,onPointerDown:ee=>{ee.stopPropagation();'
+    'ee.currentTarget.setPointerCapture?.(ee.pointerId);'
+    '__flickDrag.current=!0},'
+    'onPointerMove:ee=>{__flickDrag.current&&__flick.onMove?.(F(ee))},'
+    'onPointerUp:()=>{__flickDrag.current=!1},'
+    'onPointerCancel:()=>{__flickDrag.current=!1},'
+    'children:[__flick.label,m.jsx("small",{children:__flick.sub})]}),')
+_TAG_NEW = (
+    '__flick&&m.jsx("span",{className:"wlf-splan__flicktag",'
+    'style:(()=>{const __out=__flick.x<45?-1:1,'
+    '__edge=__flick.x+__out*(__flick.rx+1.5),'
+    '__dir=__edge<4||__edge>86?-__out:__out;return{'
+    'left:`${Math.max(3,Math.min(97,'
+    '__flick.x+__dir*(__flick.rx+1.5)))/ud*100}%`,'
+    'top:`${Math.min(97,__flick.y+__flick.ry*.6)/zh*100}%`,'
+    'transform:`translate(${__dir<0?"-100%":"0"},-50%) '
+    'scale(var(--wlf-disc-k,1))`,'
+    'transformOrigin:__dir<0?"100% 50%":"0 50%"}})(),'
+    'title:__flick.info+" · "+__flick.sub,'
+    'onPointerDown:ee=>{ee.stopPropagation();'
+    'ee.currentTarget.setPointerCapture?.(ee.pointerId);'
+    'const __pt=F(ee);__flickDrag.current='
+    '{dx:__flick.x-__pt.x,dy:__flick.y-__pt.y}},'
+    'onPointerMove:ee=>{const __dr=__flickDrag.current;'
+    'if(__dr){const __pt=F(ee);'
+    '__flick.onMove?.({x:__pt.x+__dr.dx,y:__pt.y+__dr.dy})}},'
+    'onPointerUp:()=>{__flickDrag.current=!1},'
+    'onPointerCancel:()=>{__flickDrag.current=!1},'
+    'children:__flick.label}),')
+
+_FLICK2 = _FLICK.replace(_LABEL_OLD, _LABEL_NEW)
+assert _FLICK2 != _FLICK and _FLICK.count(_LABEL_OLD) == 1
+
+SETAS_PATCHES = [
+    # S1 bola parada sempre passa roles como array (mesmo vazio):
+    # distingue do plano de momento (sem defRoles) no ULa.
+    [['defRoles:A.roles,onClickMan:Y'],
+     'defRoles:__roleSlots,onClickMan:Y', 1],
+    # S2 helpers de visibilidade no ULa
+    [['ce=W(),ue='], _VIS, 1],
+    # S3 espessura/opacidade das setas no render G
+    [[_G_OLD], _G_NEW, 1],
+    # S4 filtro de exibicao (indices da borracha preservados)
+    [['e.shapes.map((ee,te)=>G(ee,te))'],
+     'e.shapes.map((ee,te)=>__arrowShow(ee)?G(ee,te):null)', 1],
+    # S5 selos de etapa so com batedor selecionado / ferramenta bola
+    [['ce.length>=2&&ce.map'],
+     'ce.length>=2&&__ballHot&&ce.map', 1],
+    # S6 ligacao do marcador carrega dono/funcao (overlay adversario)
+    [['out.push({kind:"man",n:d.n,badge:"H",link:target,'
+      '...goalSide(target)});'],
+     'out.push({kind:"man",n:d.n,badge:"H",link:target,'
+     'linkMan:t.i,linkRole:t.role,...goalSide(target)});', 1],
+    [['out.push({kind:"short",n:shortDef.n,badge:"C",tag:"CURTA",'
+      'link:target,\n...goalSide(target)});'],
+     'out.push({kind:"short",n:shortDef.n,badge:"C",tag:"CURTA",'
+     'link:target,linkMan:Q.short,linkRole:"short",'
+     '\n...goalSide(target)});', 1],
+    # S7 ligacao orfa (alvo sem funcao e nao selecionado) nao desenha
+    [['__opp?.men?.filter(ee=>ee.link).map'],
+     '__opp?.men?.filter(ee=>ee.link&&(ee.linkRole'
+     '||ee.linkMan===selM)).map', 1],
+    # S8 __flick sobe para antes de __funcoes (info no painel), ja
+    # com rotulo curto + info completa (_FLICK2)...
+    [['const __funcoes='], _FLICK2 + 'const __funcoes=', 1],
+    # S9 ...e a copia antiga sai (sobra so a de cima)
+    [[_FLICK + 'const __opp='], '/*v34 flick unico*/const __opp=', 1],
+    # S10 info completa no painel FUNCOES, abaixo de ESCORAR PARA
+    [['__intentRow,__escoraRow,__roleRow("BLOQUEAR"'],
+     '__intentRow,__escoraRow,'
+     '__flick&&m.jsx("p",{className:'
+     '"wlf-splan__note wlf-splan__flickinfo",'
+     'children:`${__flick.info} · ${__flick.sub}`},"flickinfo"),'
+     '__roleRow("BLOQUEAR"', 1],
+    # S11 chip pequeno fora do aglomerado + arrasto com offset
+    [[_TAG_OLD], _TAG_NEW, 1],
+]
+
+SETAS_CSS = r'''
+/* v34 frente A: zona da escora discreta. Elipse/linha finas, chip de
+   uma linha fora da elipse (posicao/transform inline no JS, com a
+   compensacao --wlf-disc-k do zoom), info completa no FUNCOES.
+   Especificidade igual a das regras v31/v33: vence por vir depois. */
+.wlf-splan__flickzone ellipse{
+  fill:rgba(74,222,128,.08);stroke-width:.35;
+}
+.wlf-splan__flickzone line{
+  stroke-width:.35;opacity:.55;
+}
+.wlf-splan__flicktag{
+  padding:2px 6px;border-radius:999px;
+  background:rgba(5,46,22,.72);
+  border-color:rgba(74,222,128,.55);
+  font:800 8.5px/1.3 var(--font-sans);
+}
+.wlf-splan__flickinfo{margin:2px 0 6px}
+/* alvo de toque do arrasto maior que o chip visual */
+.wlf-splan__flicktag:after{content:"";position:absolute;inset:-9px}
+@media (orientation:landscape) and (max-height:560px){
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__flicktag{
+    font-size:8.5px;padding:3px 6px;
+  }
+}
+'''
+
+
+def aplicar(text):
+    for olds, new, want in SETAS_PATCHES:
+        if text.count(new) == want and (
+                olds[0] in new or text.count(olds[0]) == 0):
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+#!/usr/bin/env python3
+"""WLF v34 frente B — selos/indicadores + chip do adversario honesto.
+
+Base: main+mobile.css ja com v33 (ancoras conferidas 1x no main v33
+reproduzido dos originais; ver auditoria.md). Integrar DEPOIS da v33:
+    MAIN_PATCHES = MAIN_PATCHES + SELOS_PATCHES
+    MOBILE_CSS   = MOBILE_CSS + SELOS_CSS     (CSS por ultimo)
+Sem formato de save novo. Mantem: adversario ligavel/desligavel (chip
+no cabecalho, onToggle intacto), zoom/pinca/pan, arrasto de jogador,
+FUNCOES/selecao (selM), escora, familiaridade, mod, autosave.
+
+Patrick (prints v33): selos H/Z/S e discos azuis aglomerados no
+primeiro pau poluindo; linhas homem a homem; indicadores
+"v nome"/SAIDA na borda sobrepostos.
+
+1) SELOS: no mobile paisagem baixa ("compacto") o disco azul mostra
+   SO o numero (a cor ja diz o tipo: zonal/man/gk/curta-saida; o
+   esquema esta no chip). Selo H/C e a linha HxH aparecem so para o
+   jogador SELECIONADO (selM, o mesmo estado do anel/FUNCOES): o
+   marcador dele ganha selo + anel + linha solida fina. Para isso
+   __wlfOppBuild passa a guardar `man` (indice do nosso jogador) nos
+   marcadores man/short. Tags GOL/CURTA somem no compacto (posicao
+   obvia / curta aparece ao selecionar o homem da curta); SAIDA fica
+   (disco longe da area). Sem numero (fallback generico) a letra
+   continua sendo o conteudo do disco, sem selo duplicado.
+   Desktop/portrait: selos, tags e linhas como na v33 (so mais finos).
+   Disco azul menor no compacto: 18->16px (curta/saida 16->14,5px),
+   via --wlf-disc-k como na v33 (zoom area: 14,5/13,2px de tela).
+
+2) LINHAS HxH: compacto = so a do selecionado; nos demais casos
+   traco mais fino/discreto (stroke .55->.4, opacidade .85->.55);
+   a do selecionado e solida .7/opacidade .95 (classe is-sel).
+
+3) INDICADORES DE BORDA: layout puro __wlfIndLayout(items, vista):
+   estima a largura de cada pilula (conservador, pitch de 440px),
+   ordena por prioridade (nossos > SAIDA > ADV generico), espalha
+   cada fileira na ordem do x real (deslocamento maximo 7% do pitch)
+   e empilha em ate 3 fileiras (bottom 8/30/52px) sem sobreposicao,
+   com teto
+   a direita por fileira (75/75/80% do pitch: nao entra debaixo dos
+   botoes Campo inteiro/+/-). O que nao couber em 3 fileiras vira
+   uma pilula "v +N" na 4a fileira a esquerda — limitar sem sumir
+   em silencio. Pilula menor: fonte 9px, max-width 88px c/ reticencias.
+
+4) CHIP HONESTO: o esquema (H×H/MISTA/ZONAL) e fato do motor
+   (setMarking do proximo adversario) e continua como fato; a
+   "estimativa" e so o XI/posicoes. Chip: "Adversario · H×H" +
+   subtexto "Corinthians · XI provavel" (nome real do proximo
+   adversario). Sem leitura do esquema (mk fora de MAN/MIXED/ZONAL
+   ou info nula) o rotulo vira "esquema nao observado" — nunca mais
+   "MISTA · estimativa do motor" silencioso (antes, mk desconhecido
+   caia em MISTA e info nula idem). As posicoes genericas (3 zonais)
+   nao mudam; so o rotulo para de afirmar o que nao observou.
+   Subtexto some no campo inteiro mobile (cabecalho estreito) e no
+   rotulo longo de nao-observado; nos dois casos continua no title.
+"""
+
+# ------------------------------------------------------------- helper
+# Layout dos indicadores de borda (puro/testavel). items: {x,label,kind}
+# com x em coords do board (0..90); vw = vista {k,l,t} do zoom v33.
+_IND_HELPER = r'''
+/* v34 frente B: indicadores da borda sem sobreposicao. Largura
+   estimada conservadora (pitch de 440px; no 844x390 o pitch do zoom
+   tem 476px, entao sobra folga). Cada fileira (bottom 8/30/52)
+   espalha as pilulas na ordem do x real, deslocando no maximo 7%
+   do pitch (~33px) da posicao verdadeira; se nao couber, sobe de
+   fileira. Teto a direita 75/75/80% p/ nao ficar sob os botoes
+   Campo inteiro/+/-. Prioridade: nossos, depois SAIDA, depois ADV
+   generico; excedente vira "v +N" numa 4a fileira. */
+const __wlfIndPack=(items,lim)=>{
+const it=[...items].sort((a,b)=>a.left-b.left);
+for(const ee of it){ee.t=Math.max(1+ee.w/2,
+Math.min(lim-ee.w/2,ee.left));ee.lo=Math.max(1+ee.w/2,ee.t-7);ee.hi=Math.min(lim-ee.w/2,ee.t+7);ee.c=ee.t;}
+for(let n=0;n<40;n++){
+for(let i=0;i<it.length;i++)it[i].c=Math.max(it[i].lo,
+i?it[i-1].c+(it[i-1].w+it[i].w)/2+1.2:-1e9);
+for(let i=it.length-1;i>=0;i--)it[i].c=Math.min(it[i].hi,
+i<it.length-1?it[i+1].c-(it[i].w+it[i+1].w)/2-1.2:1e9);}
+const ok=it.every((ee,i)=>ee.c>=ee.lo-.01&&ee.c<=ee.hi+.01&&
+(!i||ee.c-it[i-1].c>=(it[i-1].w+ee.w)/2+1.19));
+return ok?it.map(ee=>({...ee,left:ee.c})):null;};
+const __wlfIndLayout=(items,vw)=>{
+const lim=[75,75,80],rows=[[],[],[]],dropped=[];
+const prio=ee=>ee.kind==="ours"?0:/SAÍDA/.test(ee.label)?1:2;
+const prep=(items||[]).filter(Boolean).map(ee=>({
+...ee,w:Math.min(92,16+String(ee.label).length*5)/4.4,
+left:Math.max(6,Math.min(94,__wlfZoomX(ee.x,vw)))}));
+prep.sort((a,b)=>prio(a)-prio(b)||a.left-b.left);
+for(const ee of prep){let done=!1;
+for(let row=0;row<3&&!done;row++){
+const packed=__wlfIndPack([...rows[row],ee],lim[row]);
+if(packed){rows[row]=packed.map(p=>({...p,row}));done=!0;}}
+if(!done)dropped.push(ee);}
+const placed=rows.flat();
+if(dropped.length)placed.push(
+{label:"↓ +"+dropped.length,kind:"more",left:7,row:3,w:10});
+return placed.sort((a,b)=>a.row-b.row||a.left-b.left);};
+'''
+
+SELOS_PATCHES = [
+    # ---- chip honesto: esquema desconhecido nao vira MISTA ----
+    [['label:mk==="MAN"?"HOMEM A HOMEM":mk==="ZONAL"?"ZONAL":"MISTA"'],
+     'label:mk==="MAN"?"HOMEM A HOMEM":mk==="ZONAL"?"ZONAL"'
+     ':mk==="MIXED"?"MISTA":"esquema não observado"', 1],
+    [['const head={label:info?info.label:"MISTA",\n'
+      'sub:info&&info.name?info.name+" · estimativa"'
+      ':"estimativa do motor",'],
+     'const head={label:info?info.label:"esquema não observado",\n'
+     'sub:info?(info.name?info.name+" · XI provável":"XI provável")'
+     ':"XI e posições estimados",', 1],
+    # chip: subtexto visivel (nome + XI provavel) + classe is-unknown
+    [['className:`wlf-splan__oppchip is-head'
+      '${__opp.hidden?" is-hidden":""}`'],
+     'className:`wlf-splan__oppchip is-head'
+     '${__opp.hidden?" is-hidden":""}'
+     '${__opp.label==="esquema não observado"?" is-unknown":""}`', 1],
+    [['children:__opp.hidden?"Adversário oculto":'
+      '`Adversário · ${__opp.label==="HOMEM A HOMEM"?"H×H":__opp.label}`'],
+     'children:__opp.hidden?"Adversário oculto":'
+     'm.jsxs(m.Fragment,{children:[`Adversário · '
+     '${__opp.label==="HOMEM A HOMEM"?"H×H":__opp.label}`,'
+     '__opp.sub&&m.jsx("small",{children:__opp.sub})]})', 1],
+
+    # ---- marcador sabe quem ele marca (p/ selo/linha do selecionado) ----
+    [['out.push({kind:"man",n:d.n,badge:"H",link:target,'
+      'linkMan:t.i,linkRole:t.role,...goalSide(target)});'],
+     'out.push({kind:"man",n:d.n,badge:"H",man:t.i,link:target,'
+     'linkMan:t.i,linkRole:t.role,...goalSide(target)});', 1],
+    [['out.push({kind:"short",n:shortDef.n,badge:"C",tag:"CURTA",'
+      'link:target,linkMan:Q.short,linkRole:"short",'],
+     'out.push({kind:"short",n:shortDef.n,badge:"C",tag:"CURTA",'
+     'man:Q.short,link:target,linkMan:Q.short,linkRole:"short",', 1],
+
+    # ---- helper de layout dos indicadores ----
+    [['const __wlfZoomX=(x,vw)=>vw.l*100+vw.k*(5+x);'],
+     'const __wlfZoomX=(x,vw)=>vw.l*100+vw.k*(5+x);' + _IND_HELPER, 1],
+
+    # ---- compacto (mobile paisagem baixa) + indicadores com layout ----
+    [['__zoomInds=__zoomOn?[...(e?.ours??[])'],
+     '__oppCompact=__wlfZoomMobile(),'
+     '__zoomInds=__zoomOn?__wlfIndLayout([...(e?.ours??[])', 1],
+    [['.filter(Boolean).map((ee,te)=>m.jsx("span",'
+      '{className:`wlf-splan__zoomind is-${ee.kind}`,'
+      'style:{left:`${Math.max(6,Math.min(94,'
+      '__wlfZoomX(ee.x,__zoomView)))}%`},children:ee.label},'
+      '`zoomind-${te}`))'],
+     '.filter(Boolean),__zoomView).map((ee,te)=>m.jsx("span",'
+     '{className:`wlf-splan__zoomind is-${ee.kind}`,'
+     'style:{left:`${ee.left}%`,bottom:`${8+ee.row*22}px`},'
+     'children:ee.label},`zoomind-${te}`))', 1],
+
+    # ---- linhas HxH: compacto so a do selecionado ----
+    [['__opp?.men?.filter(ee=>ee.link&&(ee.linkRole'
+      '||ee.linkMan===selM)).map((ee,te)=>m.jsx("line",'
+      '{className:"wlf-splan__opplink",x1:ee.x,y1:ee.y,'
+      'x2:ee.link.x,y2:ee.link.y},`opp-link-${te}`))'],
+     '__opp?.men?.filter(ee=>ee.link&&(ee.linkRole'
+     '||ee.linkMan===selM)&&'
+     '(!__oppCompact||ee.man===selM)).map((ee,te)=>m.jsx("line",'
+     '{className:`wlf-splan__opplink'
+     '${ee.man===selM?" is-sel":""}`,x1:ee.x,y1:ee.y,'
+     'x2:ee.link.x,y2:ee.link.y},`opp-link-${te}`))', 1],
+
+    # ---- disco azul: so numero no compacto; selo/tag do selecionado ----
+    [['__opp?.men?.map((ee,te)=>m.jsxs("span",'
+      '{className:`wlf-splan__opp is-${ee.kind}`,style:V(ee),'
+      '"aria-hidden":!0,children:[ee.n??ee.badge,'
+      'm.jsx("span",{className:"wlf-splan__oppbadge",'
+      'children:ee.badge}),'
+      'ee.tag&&m.jsx("span",{className:"wlf-splan__opptag",'
+      'children:ee.tag})]},`opp-${te}`))'],
+     '__opp?.men?.map((ee,te)=>m.jsxs("span",'
+     '{className:`wlf-splan__opp is-${ee.kind}'
+     '${ee.man!=null&&ee.man===selM?" is-sel":""}`,style:V(ee),'
+     '"aria-hidden":!0,children:[ee.n??ee.badge,'
+     '(!__oppCompact||ee.man===selM)&&ee.n!=null&&'
+     'm.jsx("span",{className:"wlf-splan__oppbadge",'
+     'children:ee.badge}),'
+     'ee.tag&&(!__oppCompact||ee.kind==="outlet"||ee.man===selM)&&'
+     'm.jsx("span",{className:"wlf-splan__opptag",'
+     'children:ee.tag})]},`opp-${te}`))', 1],
+]
+
+SELOS_CSS = r'''
+/* v34 frente B: selos/indicadores discretos + subtexto do chip.
+   Anexar DEPOIS de todo o CSS da v33 (vence DISCOS_CSS por ordem,
+   mesmos seletores de 4 classes no disco azul). */
+/* linhas HxH finas/discretas; a do selecionado, solida e visivel */
+.wlf-splan__opplink{
+  stroke-width:.4;stroke-dasharray:1.4 1.1;opacity:.55;
+}
+.wlf-splan__opplink.is-sel{
+  stroke:#93c5fd;stroke-width:.7;stroke-dasharray:none;opacity:.95;
+}
+/* marcador do jogador selecionado: anel na cor da selecao */
+.wlf-splan__opp.is-sel{
+  z-index:5;box-shadow:0 0 0 2px var(--accent,#e11d48),
+    0 1px 4px rgba(2,6,23,.55);
+}
+/* subtexto do chip: nome do adversario + XI provavel */
+.wlf-splan__oppchip.is-head small{
+  font-size:8.5px;font-weight:600;opacity:.72;white-space:nowrap;
+  padding-left:7px;border-left:1px solid rgba(147,197,253,.45);
+}
+@media (orientation:landscape) and (max-height:560px){
+  /* disco azul menor: so o numero, sem selo/tag no aglomerado */
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__opp{
+    width:calc(16px*var(--wlf-disc-k,1));
+    height:calc(16px*var(--wlf-disc-k,1));
+    font-size:calc(9px*var(--wlf-disc-k,1));
+    border-width:calc(1.25px*var(--wlf-disc-k,1));
+    opacity:.94;
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half
+    .wlf-splan__opp:is(.is-short,.is-outlet){
+    width:calc(14.5px*var(--wlf-disc-k,1));
+    height:calc(14.5px*var(--wlf-disc-k,1));
+    font-size:calc(8.5px*var(--wlf-disc-k,1));
+  }
+  /* selo quando aparece (selecionado): menor e mais discreto */
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__oppbadge{
+    right:calc(-4px*var(--wlf-disc-k,1));
+    top:calc(-4px*var(--wlf-disc-k,1));
+    min-width:calc(11px*var(--wlf-disc-k,1));
+    height:calc(11px*var(--wlf-disc-k,1));
+    font-size:calc(7px*var(--wlf-disc-k,1));
+    opacity:.92;
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__opptag{
+    font-size:calc(7px*var(--wlf-disc-k,1));
+    padding:0 calc(2px*var(--wlf-disc-k,1));
+    opacity:.85;
+  }
+  /* selo de funcao dos nossos acompanha a escala (13 -> 11,5px) */
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__half .wlf-splan__role{
+    min-width:calc(11.5px*var(--wlf-disc-k,1));
+    height:calc(11.5px*var(--wlf-disc-k,1));
+    font-size:calc(7px*var(--wlf-disc-k,1));
+  }
+  /* indicadores da borda: pilula menor, teto de largura c/ reticencias;
+     fileira (bottom) vem inline do __wlfIndLayout */
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__zoomind{
+    padding:2px 6px;max-width:88px;
+    overflow:hidden;text-overflow:ellipsis;
+    font-size:9px;opacity:.92;
+  }
+  .wlf-mobile .wlf-splan__pitch .wlf-splan__zoomind.is-more{
+    background:rgba(51,65,85,.92);
+  }
+  /* cabecalho estreito (campo inteiro) ou rotulo longo: subtexto
+     sai da pilula e fica no title, p/ nao estourar a faixa */
+  .wlf-mobile .wlf-splan__board:not(.is-zoom)
+    .wlf-splan__oppchip.is-head small,
+  .wlf-mobile .wlf-splan__oppchip.is-head.is-unknown small{
+    display:none;
+  }
+}
+'''
+
+
+def aplicar(text):
+    """Aplica SELOS_PATCHES sobre o main v33 (idempotente)."""
+    for olds, new, want in SELOS_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [old for old in olds if text.count(old) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f'ancora esperada {want}x, achou '
+                f'{[text.count(o) for o in olds]}: {olds[0][:70]}...')
+        text = text.replace(found[0], new)
+    return text
+
+MAIN_PATCHES = MAIN_PATCHES + SETAS_PATCHES + SELOS_PATCHES
+MOBILE_CSS = MOBILE_CSS + SETAS_CSS + SELOS_CSS
+
 def patch_main(path):
     text = open(path, encoding='utf-8').read()
     for idx, (olds, new, want) in enumerate(MAIN_PATCHES):
@@ -3026,7 +3506,7 @@ def patch_main(path):
 #
 # Opcional, recomendado: embutir o marcador exato da build no main,
 # somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
-#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v33*/function hb(e,a=!1){", 1]]
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v34*/function hb(e,a=!1){", 1]]
 # (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
 # aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
 
@@ -3069,7 +3549,7 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v33";
+const WLF_BUILD = "v34";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
@@ -3305,7 +3785,7 @@ def patch_entrada_v29(text):
 V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
 
 V29_MAIN_PATCHES = [
-  [["function hb(e,a=!1){"], "/*WLF_BUILD_v33*/function hb(e,a=!1){", 1],
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v34*/function hb(e,a=!1){", 1],
   [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
   [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
     "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
