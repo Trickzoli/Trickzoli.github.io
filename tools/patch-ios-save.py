@@ -4038,7 +4038,7 @@ def patch_main(path):
 #
 # Opcional, recomendado: embutir o marcador exato da build no main,
 # somando a MAIN_PATCHES uma entrada ancorada num trecho unico, ex.:
-#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v38*/function hb(e,a=!1){", 1]]
+#   [["function hb(e,a=!1){"], "/*WLF_BUILD_v39*/function hb(e,a=!1){", 1]]
 # (conferir unicidade da ancora no bundle da vez). Sem isso, a cura
 # aceita o marcador de recurso "wlf-splan__roles" (secao FUNCOES, v28+).
 
@@ -4081,13 +4081,14 @@ V29_ENTRADA = r'''
 // MAIN_PATCHES; sem isso, o marcador de recurso abaixo continua valendo
 // enquanto a secao FUNCOES existir no main.
 
-const WLF_BUILD = "v38";
+const WLF_BUILD = "v39";
 const WLF_BUILD_MARKERS = ["WLF_BUILD_" + WLF_BUILD, "wlf-splan__roles"];
 const WLF_HEAL_URLS = [
   "/assets/index-DfLvwi3l.js",
   "/mobile.css",
   "/assets/stagePlan-Csjhm8y9.js",
   "/assets/stage-DzRMlpzf.js",
+  "/assets/PressRoom-B-6p1vu9.js",
   "/assets/main-QO8AsoDG.js", // por ultimo: e ele que carrega o marcador
 ];
 const WLF_HEAL_FAIL_THROTTLE_MS = 60 * 60 * 1000;
@@ -4319,7 +4320,7 @@ def patch_entrada_v29(text):
 V29_RENDER_CSS = '/* WLF v29 frente RENDERIZACAO — painel FUNCOES (bola parada), mobile.\n   Aditivo: anexar ao fim do MOBILE_CSS (depois de PAINEL_FUNCOES_CSS).\n   So paisagem baixa do shell mobile; desktop intacto.\n   Motivos (auditoria.md nesta pasta):\n   1) .wlf-splan__form e flex-column rolavel e os filhos nao tinham\n      flex:none — dependiam do min-height:auto (risco de encolhimento\n      no WebKit, a secao some/cola no resto).\n   2) O min-height:38/40px do PAINEL_FUNCOES_CSS nunca valia: a regra\n      generica .wlf-dropdown{min-height:44px!important} vencia. Linha\n      real = 44px, secao FUNCOES ~705px num formulario visivel de\n      ~234px. Aqui 38px com especificidade maior, tambem !important.\n   3) .wlf-panel tem content-visibility:auto em paisagem coarse;\n      painel do splan contem o formulario rolavel — isentar.\n   4) overflow-anchor:none + justify-content:flex-start: topo sempre\n      alcancavel, sem ancoragem empurrando a rolagem. */\n@media (orientation:landscape) and (max-height:560px){\n  .wlf-mobile .wlf-splan>.wlf-panel{\n    content-visibility:visible;\n    contain-intrinsic-size:none;\n  }\n  .wlf-mobile .wlf-splan__form{\n    justify-content:flex-start;\n    overflow-anchor:none;\n    scroll-padding-top:0;\n  }\n  .wlf-mobile .wlf-splan__form>*,\n  .wlf-mobile .wlf-splan__roles>*{\n    flex:none;\n  }\n  .wlf-mobile .wlf-splan__rolerow{\n    grid-template-columns:76px minmax(0,1fr);\n  }\n  .wlf-mobile .wlf-splan__rolerow .wlf-dropdown{\n    height:38px!important;\n    min-height:38px!important;\n    min-width:0!important;\n    width:100%;\n  }\n}\n'
 
 V29_MAIN_PATCHES = [
-  [["function hb(e,a=!1){"], "/*WLF_BUILD_v38*/function hb(e,a=!1){", 1],
+  [["function hb(e,a=!1){"], "/*WLF_BUILD_v39*/function hb(e,a=!1){", 1],
   [["toolsRef=J.useRef(null)"], "toolsRef=J.useRef(null),formRef=J.useRef(null)", 1],
   [["J.useEffect(()=>{k(null),setSelM(-1)},[A?.id])"],
     "J.useEffect(()=>{k(null),setSelM(-1);if(formRef.current)formRef.current.scrollTop=0},[A?.id])", 1],
@@ -5534,6 +5535,327 @@ def patch_main(path):
         _patch_main_v37(path)
     r = patch_assets(path)
     print(f'{path}: assets de cena patchados {r["patched"]}')
+
+# ---- v39: coletiva leve (salon/flashes/palco/gate) ----
+#!/usr/bin/env python3
+"""WLF v39 frente COLETIVA — PressRoom sem pico de raster/decode no mobile.
+
+Sintoma (Patrick, iPhone 13 paisagem 844x390, v38): a coletiva abriu,
+os repórteres apareceram, o jogo fechou. Auditoria:
+fix-v39/frente-auditoria/auditoria.md (chunks reais ao vivo).
+
+Achado: a coletiva NÃO é three/WebGL. É SVG/DOM a DPR 3 de página:
+salon WebP sempre ligado (157 <image>, 20 URLs OPFS-first, 9
+foreignObject com escudo), ~107 elementos com filtro SVG (4 de fundo
+em tela cheia), 43 pessoas vetoriais no hall large, flashes/vignette/
+enter em camadas tela-cheia com will-change/animação infinita.
+Pico estimado ~40-90 MiB de decode+raster sobre o residente.
+
+Correção (só mobile; desktop intacto; repórteres/hall/gameplay
+intactos — hall large NÃO vira medium, isso mexeria no pool de
+perguntas e é decisão do dono):
+  1. Salon desligado no mobile (he=false): volta a sala vetorial
+     antiga (eski) que já existe completa no chunk. Saem os 157
+     WebP, os 9 foreignObject e todos os filtros aplicados do salon
+     (fundo/cadeira/mesa/placa/assento/cinegrafista). Os filtros
+     soft/near/far/mid/front da sala antiga são só defs, nunca
+     aplicados (conferido: nenhum filter: os referencia).
+  2. Flashes/vignette/enter fora no mobile (CSS): somem as camadas
+     tela-cheia a DPR 3 e o repaint infinito dos flashes.
+  3. Palco mais baixo em paisagem (--pr-h 300 -> ~195px em 390 de
+     altura; ~156px na fase de pergunta): SVG meet não corta
+     repórter nenhum, só escala; dock/pergunta/respostas ganham a
+     altura. Respostas em 2 colunas e dock compacto p/ caber.
+  4. Filtro que restava com salon off era só o glow CSS da figura
+     mostrada/falando/hover (feMorphology+blur): fora no mobile
+     (a plaquinha de nome continua indicando quem fala). Animações
+     de mão levantada/boca viram estado final estático (sem repaint
+     por figura na troca de fase).
+  5. Aba press do escritório (OfficePage importa PressRoom
+     estático, sem scene-seq/evict/hold): wrapper no próprio chunk
+     PressRoom — antes de montar a sala no mobile, holdSaves+evict
+     e 250ms de respiro com placeholder; hold renovado a cada 15s
+     enquanto montada; ao sair, evict+release agendados (com guarda
+     de remontagem). Vale também p/ PressPage (mt), que já vinha
+     serializada pela v37: lá é cinto e suspensório (+250ms).
+  6. Officer-auto/manual não cai no pico: pickAsker/attendPress/
+     answerPressQuestion/deliverPressOpening/skipPress renovam o
+     hold ANTES do saveGame no mobile — o flush (serialização) só
+     sai depois que a coletiva fecha e o hold é liberado (+4s).
+
+Entrega: patch_assets estendido a PressRoom-*.js (mesmo mecanismo
+stage/stagePlan da v38, âncora ausente = deploy falha alto) e a URL
+do chunk entra no WLF_HEAL_URLS (senão o SW force-cache serve o
+chunk antigo). CSS vai no mobile.css (já curado), sem tocar o
+PressRoom-*.css. Reversão: retirar a frente do integrar.
+"""
+
+# Critério mobile dentro do chunk (padrão v38): coarse + lado menor
+# <=560 (iPhone paisagem 844x390; em pé 390x844 também entra).
+PRESS_MOBILE_JS = ('(typeof matchMedia<"u"&&matchMedia("(pointer: coarse)")'
+                   '.matches&&Math.min(innerWidth,innerHeight)<=560)')
+
+# ------------------------------------------------------- PressRoom.js
+# Wrapper de gate (item 5): monta placeholder, segura save + evict,
+# só então monta a sala (ft). j/e são React/jsx-runtime do chunk.
+_PRESS_GATE_JS = (
+    'function __wlfPressRoom39(s){'
+    f'const o={PRESS_MOBILE_JS},[r,t]=j.useState(!o);'
+    'return j.useEffect(()=>{if(!o)return;'
+    'const n=globalThis.__wlfPressGate39;'
+    'try{n?.enter()}catch{}'
+    'const a=setTimeout(()=>t(!0),250),'
+    'i=setInterval(()=>{try{n?.hold()}catch{}},15e3);'
+    'return()=>{clearTimeout(a),clearInterval(i);'
+    'try{n?.exit()}catch{}}},[]),'
+    'r?e.jsx(ft,s):e.jsx("div",{className:"wlf-pr",children:'
+    'e.jsx("div",{className:"wlf-pr__stage",role:"status",'
+    '"aria-label":"Preparando a coletiva"})})}'
+)
+
+PRESSROOM_NAMED = [
+    # 1. salon desligado no mobile -> sala vetorial antiga (eski)
+    ("salon-off-mobile",
+     ["he=qs(le)"],
+     f"he={PRESS_MOBILE_JS}?!1:qs(le)"),
+    # 5a. PressPage (mt) monta pelo wrapper com gate
+    ("presspage-pelo-gate",
+     ["e.jsx(ft,{state:s,wayOf:o,onLater:r})"],
+     "e.jsx(__wlfPressRoom39,{state:s,wayOf:o,onLater:r})"),
+    # 5b. export PressRoom (aba do escritório) = wrapper; define o gate
+    ("pressroom-export-gate",
+     ["export{mt as PressPage,ft as PressRoom};"],
+     _PRESS_GATE_JS
+     + "export{mt as PressPage,__wlfPressRoom39 as PressRoom};"),
+]
+
+
+def apply_pressroom(text):
+    """Aplica PRESSROOM_NAMED sobre o chunk real. Idempotente."""
+    for nome, olds, new in PRESSROOM_NAMED:
+        if new in text:
+            if text.count(new) != 1:
+                raise SystemExit(f"PressRoom/{nome}: new ocorre "
+                                 f"{text.count(new)}x")
+            continue
+        found = [o for o in olds if text.count(o) == 1]
+        if len(found) != 1:
+            raise SystemExit(
+                f"PressRoom/{nome}: esperado 1x, achou "
+                f"{[text.count(o) for o in olds]}")
+        text = text.replace(found[0], new)
+    return text
+
+
+# ---------------------------------------------------------------- main
+# Gate global usado pelo wrapper do chunk: enter=hold+evict antes de
+# montar, hold=renova (15s), exit=evict+release agendados com guarda
+# de remontagem (contador). Âncora no gerenciador de cenas v37, que
+# já tem fe (store) e bT() no escopo.
+_GATE_OLD = "globalThis.__wlfSceneBusy=()=>active>0||queue.length>0;"
+_GATE_NEW = (
+    _GATE_OLD
+    + "let __wlfPressMounts=0,__wlfPressExitTimer=0;"
+      "globalThis.__wlfPressGate39={"
+      "enter(){__wlfPressMounts++;clearTimeout(__wlfPressExitTimer);"
+      "try{fe.holdSavesForMoment(!0)}catch{}"
+      "try{fe.evictTransientCaches(!0)}catch{}},"
+      "hold(){try{fe.holdSavesForMoment(!0)}catch{}},"
+      "exit(){__wlfPressMounts=Math.max(0,__wlfPressMounts-1);"
+      "if(__wlfPressMounts>0)return;"
+      "clearTimeout(__wlfPressExitTimer);"
+      "__wlfPressExitTimer=setTimeout(()=>{"
+      "if(__wlfPressMounts>0)return;"
+      "try{!globalThis.__wlfStadiumLive&&fe.evictTransientCaches(!0)}"
+      "catch{}"
+      "setTimeout(()=>{if(__wlfPressMounts===0)"
+      "try{fe.holdSavesForMoment(!1)}catch{}},400)},500)}};"
+)
+
+# 6. Ações da coletiva renovam o hold antes do saveGame (mobile):
+# o flush não cai com a cena viva, nem no officer-auto (360ms) nem
+# se ele demorar respondendo (hold de 45s renovado a cada ação e
+# a cada 15s pelo wrapper). saveGame em si só marca dirty.
+_HOLD = "bT()&&this.holdSavesForMoment(!0),"
+
+V39_MAIN_PATCHES = [
+    [[_GATE_OLD], "/*v39-coletiva*/" + _GATE_NEW, 1],
+    [['static pickAsker(a){if(!this.state)return ne("error.noCareer");'
+      'const t=PFn(this.state,a,this.currentDate());'
+      'return t.success&&(this.saveGame(),this.notify()),t}'],
+     '/*v39-coletiva*/static pickAsker(a){'
+     'if(!this.state)return ne("error.noCareer");'
+     'const t=PFn(this.state,a,this.currentDate());'
+     f'return t.success&&({_HOLD}this.saveGame(),this.notify()),t}}', 1],
+    [['static attendPress(a){if(!this.state)return ne("error.noCareer");'
+      'const t=FFn(this.state,a);return t.success&&'
+      '(s1("WLF_FIRST_PRESS",this.state),this.saveGame(),this.notify()),t}'],
+     '/*v39-coletiva*/static attendPress(a){'
+     'if(!this.state)return ne("error.noCareer");'
+     'const t=FFn(this.state,a);return t.success&&'
+     f'(s1("WLF_FIRST_PRESS",this.state),{_HOLD}'
+     'this.saveGame(),this.notify()),t}', 1],
+    [['static answerPressQuestion(a){if(!this.state)'
+      'return ne("error.noCareer");const t=this.state.media?.press,'
+      'o=t&&t.id+":"+t.at,n=this.currentDate(),'
+      'r=LFn(this.state,a,n);return r.success&&'
+      '(o&&PXe(this.state,n,o),this.saveGame(),this.notify()),r}'],
+     '/*v39-coletiva*/static answerPressQuestion(a){'
+     'if(!this.state)return ne("error.noCareer");'
+     'const t=this.state.media?.press,o=t&&t.id+":"+t.at,'
+     'n=this.currentDate(),r=LFn(this.state,a,n);'
+     f'return r.success&&(o&&PXe(this.state,n,o),{_HOLD}'
+     'this.saveGame(),this.notify()),r}', 1],
+    [['static deliverPressOpening(a){if(!this.state)'
+      'return ne("error.noCareer");const t=$Fn(this.state,a,'
+      'this.currentDate());return t.success&&'
+      '(this.saveGame(),this.notify()),t}'],
+     '/*v39-coletiva*/static deliverPressOpening(a){'
+     'if(!this.state)return ne("error.noCareer");'
+     'const t=$Fn(this.state,a,this.currentDate());'
+     f'return t.success&&({_HOLD}this.saveGame(),this.notify()),t}}', 1],
+    [['static skipPress(){if(!this.state)return ne("error.noCareer");'
+      'const a=Hpe(this.state,this.currentDate());'
+      'if(a.success){const t=Mp(this.state);'
+      't&&!t.actions?.length&&this.talkAtDoor(t),'
+      'this.saveGame(),this.notify()}return a}'],
+     '/*v39-coletiva*/static skipPress(){'
+     'if(!this.state)return ne("error.noCareer");'
+     'const a=Hpe(this.state,this.currentDate());'
+     'if(a.success){const t=Mp(this.state);'
+     't&&!t.actions?.length&&this.talkAtDoor(t),'
+     f'{_HOLD}this.saveGame(),this.notify()}}return a}}', 1],
+]
+
+
+def apply_main(text):
+    """Aplica V39_MAIN_PATCHES (âncoras do main v38/ao vivo)."""
+    for olds, new, want in V39_MAIN_PATCHES:
+        if text.count(new) == want:
+            continue
+        found = [o for o in olds if text.count(o) == want]
+        if len(found) != 1:
+            raise SystemExit(
+                f"main v39: esperado {want}x, achou "
+                f"{[text.count(o) for o in olds]}: {olds[0][:70]}...")
+        text = text.replace(found[0], new)
+    return text
+
+
+# ----------------------------------------------------------------- CSS
+PRESS_CSS = r"""
+/* ===== WLF v39 frente COLETIVA: PressRoom leve no mobile =====
+   Salon off vai no chunk; aqui saem as camadas tela-cheia
+   (flashes/vignette/enter a DPR 3), o glow SVG da figura e as
+   animações por figura, e o palco baixa em paisagem p/ pergunta
+   e respostas caberem em 844x390 sem cortar repórter (meet).
+   Desktop intacto: tudo escopado em .wlf-mobile. */
+/* 2) camadas tela-cheia fora (flashes tinha will-change + animação
+      infinita de 13s; enter animava 6 spans radiais) */
+.wlf-mobile .wlf-press-room__flashes,
+.wlf-mobile .wlf-press-room__vignette,
+.wlf-mobile .wlf-press-room__enter{display:none!important}
+/* 4) glow feMorphology+blur fora; plaquinha de nome segue indicando.
+      Mão levantada/boca em estado final estático, sem repaint. */
+.wlf-mobile .wlf-press-room__seat:hover .wlf-press-figure,
+.wlf-mobile .wlf-press-room__seat:focus-visible .wlf-press-figure,
+.wlf-mobile .wlf-press-room__seat.is-shown .wlf-press-figure,
+.wlf-mobile .wlf-press-room__seat.is-speaking .wlf-press-figure{
+  filter:none!important}
+.wlf-mobile .wlf-press-room__raising .wlf-press-figure__hand,
+.wlf-mobile .wlf-press-art__speech{animation:none!important}
+.wlf-mobile .wlf-press-room__raising .wlf-press-figure__hand{
+  transform:none;opacity:1}
+/* aba do escritório não tinha --pr-h (só .wlf-office--press tinha):
+   mesmo valor do chunk p/ telas estreitas, palco não colapsa */
+.wlf-mobile .wlf-office-conference{--pr-h:clamp(240px,36vh,320px)}
+@media (orientation:landscape) and (max-height:560px){
+ /* 3) palco 300 -> ~195px em 390 de altura (50dvh); na pergunta
+       ~156px (40dvh), padrão is-asked do desktop. --pr-h também
+       na aba do escritório (.wlf-office-conference não tinha). */
+ .wlf-mobile .wlf-office--press,
+ .wlf-mobile .wlf-office-conference{
+   --pr-h:clamp(168px,50dvh,200px)}
+ .wlf-mobile .wlf-pr.is-asked{--pr-h:clamp(140px,40dvh,164px)}
+ .wlf-mobile .wlf-pr__stage{height:var(--pr-h)!important;flex:none}
+ /* dock compacto e fora do content-visibility (sem placeholder) */
+ .wlf-mobile .wlf-pr__dock{
+   margin-top:-10px;gap:8px;
+   content-visibility:visible;contain-intrinsic-size:none}
+ .wlf-mobile .wlf-pr__say{gap:8px}
+ .wlf-mobile .wlf-pr__line{font-size:15px;line-height:1.25}
+ .wlf-mobile .wlf-pr__quote{padding:10px 14px;gap:10px}
+ /* respostas/aberturas em colunas como no desktop: cabem sem
+    empilhar 1 por linha em 844 de largura */
+ .wlf-mobile .wlf-pr .wlf-decision__options{
+   grid-template-columns:repeat(2,minmax(0,1fr))}
+ .wlf-mobile .wlf-pr .wlf-decision__option{
+   min-height:44px;padding:10px 12px}
+ .wlf-mobile .wlf-pr__openings{
+   grid-template-columns:repeat(3,minmax(0,1fr))}
+ .wlf-mobile .wlf-office--press{
+   padding-bottom:max(8px,env(safe-area-inset-bottom))}
+}
+"""
+
+
+def aplicar_css(css_text):
+    """Anexa PRESS_CSS ao mobile.css gerado (idempotente)."""
+    if "WLF v39 frente COLETIVA" in css_text:
+        return css_text
+    return css_text + PRESS_CSS
+
+
+
+MAIN_PATCHES = MAIN_PATCHES + V39_MAIN_PATCHES
+MOBILE_CSS = MOBILE_CSS + PRESS_CSS
+# patch_assets (v38) passa a patchar tambem o chunk da coletiva;
+# ancora ausente = deploy falha alto, como stage/stagePlan.
+ASSET_PATCHES["PressRoom-*.js"] = PRESSROOM_NAMED
+
+_patch_main_v38 = patch_main
+def patch_main(path):
+    _atual = open(path, encoding="utf-8").read()
+    if "/*WLF_BUILD_v39*/" in _atual and "__wlfPressGate39" in _atual:
+        print(f"{path}: main ja v39, pulando main")
+        r = patch_assets(path)
+        print(f'{path}: assets de cena patchados {r["patched"]}')
+        return
+    if "/*WLF_BUILD_v38*/" in _atual:
+        # upgrade sobre main ja v38: so a camada v39 + marcador
+        _novo = apply_main(_atual).replace(
+            "/*WLF_BUILD_v38*/", "/*WLF_BUILD_v39*/", 1)
+        open(path, "w", encoding="utf-8").write(_novo)
+        print(f"{path}: main v38 -> v39 (camada coletiva)")
+        r = patch_assets(path)
+        print(f'{path}: assets de cena patchados {r["patched"]}')
+        return
+    _patch_main_v38(path)
+
+_patch_entrada_v38 = patch_entrada
+def patch_entrada(path):
+    try:
+        _patch_entrada_v38(path)
+    except SystemExit:
+        # entrada ja patchada (ex.: copia ao vivo v38): o base nao
+        # reconhece os blocos transformados; se ja tem a camada
+        # WLF_BUILD, so o upgrade abaixo interessa.
+        if "const WLF_BUILD" not in open(path, encoding="utf-8").read():
+            raise
+        print(f"{path}: entrada ja patchada, so upgrade v39")
+    _text = open(path, encoding="utf-8").read()
+    _novo = _text.replace('const WLF_BUILD = "v38";',
+                          'const WLF_BUILD = "v39";')
+    if "PressRoom-B-6p1vu9.js" not in _novo:
+        _main_line = ('  "/assets/main-QO8AsoDG.js", '
+                      '// por ultimo: e ele que carrega o marcador')
+        if _novo.count(_main_line) == 1:
+            _novo = _novo.replace(
+                _main_line,
+                '  "/assets/PressRoom-B-6p1vu9.js",\n' + _main_line)
+    if _novo != _text:
+        open(path, "w", encoding="utf-8").write(_novo)
+        print(f"{path}: entrada v38 -> v39 (build + heal PressRoom)")
 
 if __name__ == "__main__":
     patch_main(sys.argv[1])
