@@ -1456,6 +1456,10 @@ PAINEL_FUNCOES_CSS = '/* WLF v28 painel de funcoes: linhas compactas rotulo+sele
 MAIN_PATCHES = MAIN_PATCHES + PAINEL_FUNCOES_PATCHES
 MOBILE_CSS = MOBILE_CSS + PAINEL_FUNCOES_CSS
 
+# v28 fix deploy: ancora real (intencao+familiaridade uma vez, sem duplicar)
+_p = list(PAINEL_FUNCOES_PATCHES[2]); _p[0] = ['t5(A.situation)&&A.roles?.includes("attack")&&m.jsxs("div",{ref:intentRef,style:{display:"flex",flexDirection:"column",gap:"var(--space-2)"},children:[m.jsx("span",{className:"wlf-ti__name",title:w("splan.intent.tip"),children:w("splan.intent")}),m.jsx(Pl,{label:w("splan.intent"),className:"wlf-draw__grid",children:["direct","flick","mixed"].map(xe=>m.jsx(vi,{selected:(A.intent??"direct")===xe,title:w("splan.intent.tip"),onClick:()=>N({...A,intent:xe==="direct"?void 0:xe}),children:w(`splan.intent.${xe}`)},xe))}),(A.intent==="flick"||A.intent==="mixed")&&m.jsxs(m.Fragment,{children:[m.jsx("span",{className:"wlf-ti__name",children:w("splan.intent.to")}),m.jsx(_n,{label:w("splan.intent.to"),value:A.intentTo?String(A.intentTo):"",options:[{id:"",label:w("rolepick.auto")},...t.slice(1).map((xe,We)=>({id:String(We+1),label:le(We+1)})).filter(xe=>A.roles?.[Number(xe.id)]!=="attack")],onChange:xe=>N({...A,intentTo:xe?Number(xe):void 0})})]})]}),famBpBlock(A,famI,e.length),']; PAINEL_FUNCOES_PATCHES[2] = tuple(_p)
+MAIN_PATCHES[-len(PAINEL_FUNCOES_PATCHES)+2] = PAINEL_FUNCOES_PATCHES[2]
+
 def patch_main(path):
     text = open(path, encoding='utf-8').read()
     for idx, (olds, new, want) in enumerate(MAIN_PATCHES):
